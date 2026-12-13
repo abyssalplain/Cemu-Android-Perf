@@ -451,6 +451,11 @@ struct CemuConfig
 	ConfigValue<bool> gx2drawdone_sync { true };
 	ConfigValue<bool> render_upside_down{ false };
 	ConfigValue<bool> async_compile{ true };
+	// Vulkan: draw groups recorded per command buffer before it is submitted (upstream Cemu uses 300). Smaller batches let
+	// the GPU start sooner, which shortens waits when the game syncs with the GPU. 75 measured best on a Snapdragon 8 Gen 2
+	ConfigValue<sint32> vk_submit_batch{ 75 };
+	ConfigValue<sint32> turnip_render_mode{ 0 }; // Mesa Turnip only, sets TU_DEBUG before Vulkan starts: 0 = driver decides, 1 = sysmem (draw straight to RAM), 2 = gmem (draw through tile memory). Needs an app restart
+	ConfigValue<bool> vk_spirv_optimizer{ true }; // run the SPIR-V optimizer on shaders converted from GLSL. Disabling it makes shader compilation cheaper on the CPU, the driver still optimizes
 #if ENABLE_METAL
 	ConfigValue<bool> force_mesh_shaders{ false };
 #endif

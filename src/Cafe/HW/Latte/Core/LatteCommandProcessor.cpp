@@ -18,6 +18,13 @@
 #include "Cafe/CafeSystem.h"
 
 #include <boost/container/small_vector.hpp>
+#include "util/highresolutiontimer/HighResolutionTimer.h"
+
+#if BOOST_OS_LINUX
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 void LatteCP_DebugPrintCmdBuffer(uint32be* bufferPtr, uint32 size);
 
@@ -140,11 +147,47 @@ void LatteCP_signalEnterWait()
 * Read a U32 from the command buffer
 * If no data is available then wait in a busy loop
 */
+// The command processor waits for the game's next commands for several milliseconds per frame. Spinning through that time
+// keeps the fastest core at full power, which on phones takes power and heat budget from the GPU. After a short spin
+// (quick replies are still caught right away) it sleeps until new work is published or the next deadline comes up.
+// s_cpWakeSequence changes with every publish, so a publish that races with going to sleep makes the sleep return at once
+static std::atomic<uint32> s_cpWakeSequence{0};
+static std::atomic<bool> s_cpSleeping{false};
+static constexpr auto kCpSpinBeforeSleep = std::chrono::microseconds(50);
+static constexpr uint64 kCpMaxSleepNs = 1'000'000; // the idle loop still runs its periodic checks at least every millisecond
+
+void LatteCP_WakeForNewWork()
+{
+	s_cpWakeSequence.fetch_add(1, std::memory_order_seq_cst);
+#if BOOST_OS_LINUX
+	if (s_cpSleeping.load(std::memory_order_seq_cst))
+		syscall(SYS_futex, (uint32*)&s_cpWakeSequence, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+#endif
+}
+
+// sleeps until LatteCP_WakeForNewWork is called (or was called since wakeSequence was read), or the timeout passes
+static void LatteCP_SleepUntilWork(uint32 wakeSequence, uint64 timeoutNs)
+{
+#if BOOST_OS_LINUX
+	s_cpSleeping.store(true, std::memory_order_seq_cst);
+	std::atomic_thread_fence(std::memory_order_seq_cst);
+	timespec timeout{ (time_t)(timeoutNs / 1'000'000'000), (long)(timeoutNs % 1'000'000'000) };
+	syscall(SYS_futex, (uint32*)&s_cpWakeSequence, FUTEX_WAIT_PRIVATE, wakeSequence, &timeout, nullptr, 0);
+	s_cpSleeping.store(false, std::memory_order_relaxed);
+#else
+	std::this_thread::yield();
+#endif
+}
+
 uint32 LatteCP_readU32Deprc()
 {
+	std::chrono::steady_clock::time_point idleSince{};
+	bool idle = false;
 	// no display list active
 	while (true)
 	{
+		// read before checking for work: anything published after this point changes it and cancels the sleep below
+		const uint32 wakeSequence = s_cpWakeSequence.load(std::memory_order_seq_cst);
 		uint32 cmdWord;
 		if ( TCL::TCLGPUReadRBWord(cmdWord) )
 			return cmdWord;
@@ -166,7 +209,28 @@ uint32 LatteCP_readU32Deprc()
 		// still no command data available, do some other tasks
 		LatteTiming_HandleTimedVsync();
 		LatteAsyncCommands_checkAndExecute();
-		std::this_thread::yield();
+		const auto now = std::chrono::steady_clock::now();
+		if (!idle)
+		{
+			idle = true;
+			idleSince = now;
+		}
+		if (now - idleSince < kCpSpinBeforeSleep)
+			std::this_thread::yield();
+		else
+		{
+			// sleep at most until the next emulated vsync is due, so its timing stays exact
+			uint64 timeoutNs = kCpMaxSleepNs;
+			const uint64 currentTick = HighResolutionTimer::now().getTick();
+			if (LatteGPUState.timer_nextVSync > currentTick)
+				timeoutNs = std::min<uint64>(timeoutNs, (uint64)((double)(LatteGPUState.timer_nextVSync - currentTick) * 1'000'000'000.0 / (double)HighResolutionTimer::getFrequency()));
+			else
+				timeoutNs = 0;
+			if (timeoutNs >= 20'000)
+				LatteCP_SleepUntilWork(wakeSequence, timeoutNs);
+			else
+				std::this_thread::yield();
+		}
 		performanceMonitor.gpuTime_idleTime.endMeasuring();
 	}
 	UNREACHABLE;

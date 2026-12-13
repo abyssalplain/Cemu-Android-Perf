@@ -1424,12 +1424,22 @@ namespace coreinit
 		std::lock_guard schedulerThreadIdsLockGuard(g_schedulerThreadIdsLock);
 		return g_schedulerThreadIds;
 	}
+
+	// returns a copy taken under the lock, so it is safe to use while threads start or stop (used by Android performance hints)
+	std::vector<pid_t> OSGetSchedulerThreadIdsCopy()
+	{
+		std::lock_guard schedulerThreadIdsLockGuard(g_schedulerThreadIdsLock);
+		return g_schedulerThreadIds;
+	}
 #endif
 
 	void OSSchedulerCoreEmulationThread(void* _assignedCoreIndex)
 	{
 		SetThreadName(fmt::format("OSSched[core={}]", (uintptr_t)_assignedCoreIndex).c_str());
 		t_assignedCoreIndex = (sint32)(uintptr_t)_assignedCoreIndex;
+		// the fastest core belongs to the render thread (it sets the frame rate on phones). Measured on a Snapdragon 8 Gen 2:
+		// letting the main emulated core share it was slower than keeping all emulated cores on the other cores
+		KeepCurrentThreadOffFastestCores();
 
 		enableFlushDenormalsToZero();
 

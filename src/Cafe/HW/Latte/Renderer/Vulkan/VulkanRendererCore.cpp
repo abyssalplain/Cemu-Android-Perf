@@ -3,6 +3,7 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineLibrary.h"
 
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "Cafe/HW/Latte/Core/LatteShader.h"
@@ -250,6 +251,8 @@ PipelineInfo* VulkanRenderer::draw_createGraphicsPipeline(uint32 indexCount)
 		if (pipelineCompiler->Compile(false, true, true) == false)
 		{
 			// shaders or pipeline not cached -> asynchronous compilation
+			// if all stage libraries of this pipeline exist already, link it now so the drawcall doesn't have to be skipped
+			VulkanPipelineLibrary::TryLink(pipelineInfo->m_vkrObjPipeline);
 			PipelineCompiler::CompileThreadPool_QueueCompilation(pipelineCompiler);
 		}
 		else
@@ -257,10 +260,19 @@ PipelineInfo* VulkanRenderer::draw_createGraphicsPipeline(uint32 indexCount)
 			delete pipelineCompiler;
 		}
 	}
+	else if (VulkanPipelineLibrary::TryLink(pipelineInfo->m_vkrObjPipeline))
+	{
+		// this drawcall must not be skipped, but a linked pipeline gives the same result as the optimized one
+		// use it and compile the optimized pipeline in the background instead of stalling the render thread
+		PipelineCompiler::CompileThreadPool_QueueCompilation(pipelineCompiler);
+	}
 	else
 	{
 		// synchronous compilation
+		performanceMonitor.vk.numSyncPipelineCompilesPerFrame.increment();
+		performanceMonitor.vk.gpuTime_syncPipelineCompile.beginMeasuring();
 		pipelineCompiler->Compile(true, true, true);
+		performanceMonitor.vk.gpuTime_syncPipelineCompile.endMeasuring();
 		delete pipelineCompiler;
 	}
 
@@ -1202,6 +1214,7 @@ void VulkanRenderer::draw_setRenderPass()
 	}
 
 	m_state.activeRenderpassFBO = fboVk;
+	occlusionQuery_onRenderPassBegin();
 
 	vkObjRenderPass->flagForCurrentCommandBuffer();
 	vkObjFramebuffer->flagForCurrentCommandBuffer();
@@ -1213,12 +1226,14 @@ void VulkanRenderer::draw_endRenderPass()
 {
 	if (!m_state.activeRenderpassFBO)
 		return;
+	occlusionQuery_onRenderPassEnding();
 	if (m_featureControl.deviceExtensions.dynamic_rendering)
 		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
 	else
 		vkCmdEndRenderPass(m_state.currentCommandBuffer);
 	sync_RenderPassStoreTextures(m_state.activeRenderpassFBO);
 	m_state.activeRenderpassFBO = nullptr;
+	occlusionQuery_onRenderPassEnded();
 }
 
 void LatteDraw_handleSpecialState8_clearAsDepth();
@@ -1373,6 +1388,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 			isPrevIndexData = true;
 	}
 
+
 	if (m_useHostMemoryForCache)
 	{
 		// direct memory access (Wii U memory space imported as a Vulkan buffer), update buffer bindings
@@ -1422,12 +1438,24 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 	}
 
 	auto vkObjPipeline = pipeline_info->m_vkrObjPipeline;
-	if (vkObjPipeline->GetPipeline() == VK_NULL_HANDLE)
+	VKRObjectPipeline::ActivePipeline activePipeline = vkObjPipeline->GetActivePipeline();
+	if (activePipeline.pipeline == VK_NULL_HANDLE && vkObjPipeline->m_librarySet)
+	{
+		// the stage libraries may have been finished by compile threads in the meantime
+		if (VulkanPipelineLibrary::TryLink(vkObjPipeline))
+			activePipeline = vkObjPipeline->GetActivePipeline();
+	}
+	if (activePipeline.pipeline == VK_NULL_HANDLE)
 	{
 		// invalid/uninitialized pipeline
 		m_state.activeVertexDS = nullptr;
+		performanceMonitor.vk.numSkippedDrawsPerFrame.increment();
+		PipelineCompiler::CompileThreadPool_MarkNeeded(vkObjPipeline);
 		return;
 	}
+	if (activePipeline.pipeline != vkObjPipeline->GetPipeline())
+		performanceMonitor.vk.numLinkedPipelineDrawsPerFrame.increment();
+
 
 
 	VkDescriptorSetInfo *vertexDS = nullptr, *pixelDS = nullptr, *geometryDS = nullptr;
@@ -1449,11 +1477,12 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 
 	draw_setRenderPass();
 
-	if (m_state.currentPipeline != vkObjPipeline->GetPipeline())
+
+	if (m_state.currentPipeline != activePipeline.pipeline)
 	{
-		vkCmdBindPipeline(m_state.currentCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vkObjPipeline->GetPipeline());
+		vkCmdBindPipeline(m_state.currentCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, activePipeline.pipeline);
 		vkObjPipeline->flagForCurrentCommandBuffer();
-		m_state.currentPipeline = vkObjPipeline->GetPipeline();
+		m_state.currentPipeline = activePipeline.pipeline;
 		// depth bias
 		if (pipeline_info->usesDepthBias)
 			draw_updateDepthBias(true);
@@ -1485,7 +1514,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 		dsArray[1] = pixelDS->m_vkObjDescriptorSet->descriptorSet;
 
 		vkCmdBindDescriptorSets(m_state.currentCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			vkObjPipeline->m_pipelineLayout, 0, 2, dsArray, numDynOffsetsVS + numDynOffsetsPS,
+			activePipeline.layout, 0, 2, dsArray, numDynOffsetsVS + numDynOffsetsPS,
 			dynamicOffsets);
 	}
 	else if (vertexDS)
@@ -1494,7 +1523,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 		draw_prepareDynamicOffsetsForDescriptorSet(VulkanRendererConst::SHADER_STAGE_INDEX_VERTEX, dynamicOffsets, numDynOffsets,
 			pipeline_info);
 		vkCmdBindDescriptorSets(m_state.currentCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			vkObjPipeline->m_pipelineLayout, 0, 1, &vertexDS->m_vkObjDescriptorSet->descriptorSet, numDynOffsets,
+			activePipeline.layout, 0, 1, &vertexDS->m_vkObjDescriptorSet->descriptorSet, numDynOffsets,
 			dynamicOffsets);
 	}
 	else if (pixelDS)
@@ -1503,7 +1532,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 		draw_prepareDynamicOffsetsForDescriptorSet(VulkanRendererConst::SHADER_STAGE_INDEX_FRAGMENT, dynamicOffsets, numDynOffsets,
 			pipeline_info);
 		vkCmdBindDescriptorSets(m_state.currentCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			vkObjPipeline->m_pipelineLayout, 1, 1, &pixelDS->m_vkObjDescriptorSet->descriptorSet, numDynOffsets,
+			activePipeline.layout, 1, 1, &pixelDS->m_vkObjDescriptorSet->descriptorSet, numDynOffsets,
 			dynamicOffsets);
 	}
 	if (geometryDS)
@@ -1512,7 +1541,7 @@ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32
 		draw_prepareDynamicOffsetsForDescriptorSet(VulkanRendererConst::SHADER_STAGE_INDEX_GEOMETRY, dynamicOffsets, numDynOffsets,
 			pipeline_info);
 		vkCmdBindDescriptorSets(m_state.currentCommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			vkObjPipeline->m_pipelineLayout, 2, 1, &geometryDS->m_vkObjDescriptorSet->descriptorSet, numDynOffsets,
+			activePipeline.layout, 2, 1, &geometryDS->m_vkObjDescriptorSet->descriptorSet, numDynOffsets,
 			dynamicOffsets);
 	}
 

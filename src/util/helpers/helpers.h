@@ -225,6 +225,14 @@ size_t RemoveDuplicatesKeepOrder(std::vector<T>& vec)
 
 void SetThreadName(const char* name);
 
+// lowers the scheduling priority of the calling thread so it yields CPU time to emulation threads
+// niceValue uses Linux semantics: 0 is normal, higher values mean lower priority (max 19)
+// only implemented on Linux and Android, where the nice value applies per thread. Does nothing on other platforms
+void SetCurrentThreadBackgroundPriority(int niceValue);
+// phones: keep the render thread on the fastest CPU core(s) and background work off them. Linux/Android only
+bool PinCurrentThreadToFastestCores();
+void KeepCurrentThreadOffFastestCores();
+
 inline uint64 MakeU64(uint32 high, uint32 low)
 {
 	return ((uint64)high << 32) | ((uint64)low);

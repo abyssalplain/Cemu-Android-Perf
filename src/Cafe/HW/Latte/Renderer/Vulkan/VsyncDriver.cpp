@@ -200,6 +200,74 @@ void VsyncDriver_notifyWindowPosChanged()
 		s_vsyncDriver->notifyWindowPosChanged();
 }
 
+#elif defined(__ANDROID__)
+
+#include <android/choreographer.h>
+#include <android/looper.h>
+#include "util/highresolutiontimer/HighResolutionTimer.h"
+#include "util/helpers/helpers.h"
+
+HRTick LatteTime_CalculateTimeBetweenVSync();
+
+// Android: the display's refresh signal comes from AChoreographer, which needs a thread with a looper.
+// Every display refresh arrives here with its exact timestamp. A refresh is passed on as an emulated Wii U vsync once at
+// least one emulated vsync period (about 16.7 ms) has passed since the last one passed on, so a 120 Hz screen drives the
+// emulated 60 Hz vsync with every second refresh. Using the refresh timestamps instead of the time the callback runs keeps
+// small scheduling delays from making a refresh look early and skipping it
+namespace
+{
+	void (*s_vsyncCallback)() = nullptr;
+	int64_t s_lastForwardedNs = 0;
+	std::once_flag s_startOnce;
+
+	int64_t EmulatedVsyncPeriodNs()
+	{
+		return (int64_t)((double)LatteTime_CalculateTimeBetweenVSync() * 1'000'000'000.0 / (double)HighResolutionTimer::getFrequency());
+	}
+
+	void OnDisplayRefresh(int64_t frameTimeNanos, void* data)
+	{
+		auto* choreographer = (AChoreographer*)data;
+		// 5% tolerance: a 60 Hz screen passes every refresh even though the emulated period is slightly longer (59.88 Hz)
+		const int64_t minimumGap = EmulatedVsyncPeriodNs() * 95 / 100;
+		if (frameTimeNanos - s_lastForwardedNs >= minimumGap)
+		{
+			s_lastForwardedNs = frameTimeNanos;
+			s_vsyncCallback();
+		}
+		AChoreographer_postFrameCallback64(choreographer, OnDisplayRefresh, choreographer);
+	}
+
+	void VsyncThread()
+	{
+		SetThreadName("VsyncDriver");
+		ALooper_prepare(0);
+		AChoreographer* choreographer = AChoreographer_getInstance();
+		if (!choreographer)
+		{
+			cemuLog_log(LogType::Force, "Vsync driver: no display refresh signal available (AChoreographer)");
+			return;
+		}
+		cemuLog_log(LogType::Force, "Vsync driver: emulated vsync follows the display's refresh");
+		AChoreographer_postFrameCallback64(choreographer, OnDisplayRefresh, choreographer);
+		while (true)
+			ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
+	}
+}
+
+void VsyncDriver_startThread(void(*cbVSync)())
+{
+	std::call_once(s_startOnce, [cbVSync]() {
+		s_vsyncCallback = cbVSync;
+		std::thread(VsyncThread).detach();
+	});
+}
+
+void VsyncDriver_notifyWindowPosChanged()
+{
+
+}
+
 #else
 
 void VsyncDriver_startThread(void(*cbVSync)())

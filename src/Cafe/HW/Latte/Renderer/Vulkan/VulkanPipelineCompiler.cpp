@@ -2,6 +2,7 @@
 #include "Cafe/HW/Latte/Core/FetchShader.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineStableCache.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineLibrary.h"
 #include "Cafe/HW/Latte/Core/LatteShader.h"
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "Cafe/OS/libs/gx2/GX2.h"
@@ -872,6 +873,349 @@ void PipelineCompiler::InitDynamicState(PipelineInfo* pipelineInfo, bool usesBle
 	dynamicState.pDynamicStates = dynamicStates.data();
 }
 
+bool PipelineCompiler::HasDynamicState(VkDynamicState state) const
+{
+	return std::find(dynamicStates.begin(), dynamicStates.end(), state) != dynamicStates.end();
+}
+
+static void _hashShaderIdentity(VulkanPipelineLibrary::KeyHasher& hasher, LatteDecompilerShader* shader)
+{
+	if (!shader)
+	{
+		hasher.Add<uint8>(0);
+		return;
+	}
+	hasher.Add<uint8>(1);
+	hasher.Add<uint8>((uint8)shader->shaderType);
+	hasher.Add(shader->baseHash);
+	hasher.Add(shader->auxHash);
+}
+
+// libraries which include a render pass can only be linked with libraries of a compatible render pass
+// compatibility only depends on the attachment formats (sample count is always 1)
+static void _hashRenderPassCompatibility(VulkanPipelineLibrary::KeyHasher& hasher, VKRObjectRenderPass* renderPassObj)
+{
+	for (size_t i = 0; i < Latte::GPU_LIMITS::NUM_COLOR_ATTACHMENTS; i++)
+		hasher.Add(renderPassObj->GetColorFormat(i));
+	hasher.Add(renderPassObj->GetDepthFormat());
+}
+
+static void _hashStencilOpState(VulkanPipelineLibrary::KeyHasher& hasher, const VkStencilOpState& s)
+{
+	hasher.Add(s.failOp);
+	hasher.Add(s.passOp);
+	hasher.Add(s.depthFailOp);
+	hasher.Add(s.compareOp);
+	hasher.Add(s.compareMask);
+	hasher.Add(s.writeMask);
+	hasher.Add(s.reference);
+}
+
+uint64 PipelineCompiler::CalcLibraryKey(uint8 libType, PipelineInfo* pipelineInfo)
+{
+	VulkanPipelineLibrary::KeyHasher hasher;
+	hasher.Add(libType);
+	const bool robustAccess = m_requestRobustBufferAccess && VulkanRenderer::GetInstance()->m_featureControl.deviceExtensions.pipeline_robustness;
+	switch (libType)
+	{
+	case VulkanPipelineLibrary::VERTEX_INPUT:
+		for (auto& binding : vertexInputBindingDescription)
+		{
+			hasher.Add(binding.binding);
+			hasher.Add(binding.stride);
+			hasher.Add(binding.inputRate);
+		}
+		hasher.Add<uint32>(0xFFFFFFFF); // separator between bindings and attributes
+		for (auto& attribute : vertexInputAttributeDescription)
+		{
+			hasher.Add(attribute.location);
+			hasher.Add(attribute.binding);
+			hasher.Add(attribute.format);
+			hasher.Add(attribute.offset);
+		}
+		hasher.Add(inputAssembly.topology);
+		hasher.Add(inputAssembly.primitiveRestartEnable);
+		break;
+	case VulkanPipelineLibrary::PRE_RASTERIZATION:
+		_hashShaderIdentity(hasher, pipelineInfo->vertexShader);
+		_hashShaderIdentity(hasher, pipelineInfo->geometryShader);
+		hasher.Add(rasterizer.rasterizerDiscardEnable);
+		hasher.Add(rasterizer.polygonMode);
+		hasher.Add(rasterizer.depthClampEnable);
+		hasher.Add(rasterizer.depthBiasEnable);
+		hasher.Add(rasterizer.cullMode);
+		hasher.Add(rasterizer.frontFace);
+		hasher.Add(rasterizer.lineWidth);
+		hasher.Add<uint8>(rasterizer.pNext != nullptr);
+		hasher.Add(rasterizerExt.depthClipEnable);
+		hasher.Add<uint8>(HasDynamicState(VK_DYNAMIC_STATE_DEPTH_BIAS));
+		hasher.Add<uint8>(robustAccess);
+		_hashRenderPassCompatibility(hasher, m_renderPassObj);
+		break;
+	case VulkanPipelineLibrary::FRAGMENT_SHADER:
+		_hashShaderIdentity(hasher, pipelineInfo->pixelShader);
+		hasher.Add(depthStencilState.depthTestEnable);
+		hasher.Add(depthStencilState.depthWriteEnable);
+		hasher.Add(depthStencilState.depthCompareOp);
+		hasher.Add(depthStencilState.depthBoundsTestEnable);
+		hasher.Add(depthStencilState.stencilTestEnable);
+		_hashStencilOpState(hasher, depthStencilState.front);
+		_hashStencilOpState(hasher, depthStencilState.back);
+		hasher.Add(depthStencilState.minDepthBounds);
+		hasher.Add(depthStencilState.maxDepthBounds);
+		hasher.Add(multisampling.rasterizationSamples);
+		hasher.Add(multisampling.sampleShadingEnable);
+		hasher.Add<uint8>(robustAccess);
+		_hashRenderPassCompatibility(hasher, m_renderPassObj);
+		break;
+	case VulkanPipelineLibrary::FRAGMENT_OUTPUT:
+		hasher.Add(colorBlending.logicOpEnable);
+		hasher.Add(colorBlending.logicOp);
+		hasher.Add(colorBlending.attachmentCount);
+		for (uint32 i = 0; i < colorBlending.attachmentCount; i++)
+		{
+			const auto& a = colorBlendAttachments[i];
+			hasher.Add(a.blendEnable);
+			hasher.Add(a.srcColorBlendFactor);
+			hasher.Add(a.dstColorBlendFactor);
+			hasher.Add(a.colorBlendOp);
+			hasher.Add(a.srcAlphaBlendFactor);
+			hasher.Add(a.dstAlphaBlendFactor);
+			hasher.Add(a.alphaBlendOp);
+			hasher.Add(a.colorWriteMask);
+		}
+		hasher.Add(multisampling.rasterizationSamples);
+		hasher.Add(multisampling.sampleShadingEnable);
+		hasher.Add<uint8>(HasDynamicState(VK_DYNAMIC_STATE_BLEND_CONSTANTS));
+		_hashRenderPassCompatibility(hasher, m_renderPassObj);
+		break;
+	default:
+		cemu_assert_suspicious();
+	}
+	return hasher.Get();
+}
+
+static VkPipelineLayout _createIndependentSetsLayout(VkDevice device, const VkDescriptorSetLayout* setLayouts, uint32 setLayoutCount)
+{
+	VkPipelineLayoutCreateInfo layoutInfo{};
+	layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	layoutInfo.flags = VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
+	layoutInfo.setLayoutCount = setLayoutCount;
+	layoutInfo.pSetLayouts = setLayouts;
+	VkPipelineLayout layout = VK_NULL_HANDLE;
+	if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+	return layout;
+}
+
+// called on the thread which initializes the pipeline compiler, after all other state is set up
+void PipelineCompiler::InitPipelineLibraries(VulkanRenderer* vkRenderer, PipelineInfo* pipelineInfo)
+{
+	if (!vkRenderer->m_featureControl.deviceExtensions.graphics_pipeline_library)
+		return;
+	// keep the cases we don't handle on the regular path:
+	// - the RECT emulation geometry shader is generated per pipeline and not cached
+	// - with rasterizer discard the fragment libraries must not be linked
+	if (m_rectEmulationGS || rasterizer.rasterizerDiscardEnable)
+		return;
+	if (!pipelineInfo->vertexShader)
+		return;
+	cemu_assert_debug(m_vkrObjPipeline->m_librarySet == nullptr);
+
+	// linked pipelines require a layout with independent descriptor sets. The descriptor set layouts are the same as for the optimized pipeline
+	VkPipelineLayout linkedLayout = _createIndependentSetsLayout(vkRenderer->m_logicalDevice, descriptorSetLayout, descriptorSetLayoutCount);
+	if (linkedLayout == VK_NULL_HANDLE)
+		return;
+
+	PipelineLibrarySet* librarySet = new PipelineLibrarySet();
+	for (uint8 i = 0; i < VulkanPipelineLibrary::LIB_TYPE_COUNT; i++)
+		librarySet->libs[i] = VulkanPipelineLibrary::GetEntry((VulkanPipelineLibrary::LIB_TYPE)i, CalcLibraryKey(i, pipelineInfo));
+
+	m_vkrObjPipeline->m_linkedPipelineLayout = linkedLayout;
+	m_vkrObjPipeline->m_librarySet = librarySet;
+}
+
+// create one stage library from this pipeline's state. Returns VK_NULL_HANDLE on failure
+VkPipeline PipelineCompiler::BuildLibrary(uint8 libType)
+{
+	VulkanRenderer* vkRenderer = VulkanRenderer::GetInstance();
+	VkDevice device = vkRenderer->m_logicalDevice;
+
+	VkGraphicsPipelineLibraryCreateInfoEXT libraryInfo{};
+	libraryInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT;
+
+	VkGraphicsPipelineCreateInfo pipelineInfo{};
+	pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	pipelineInfo.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+	pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
+	pipelineInfo.basePipelineIndex = -1;
+	pipelineInfo.subpass = 0;
+
+	boost::container::static_vector<VkPipelineShaderStageCreateInfo, 2> stages;
+	boost::container::static_vector<VkDynamicState, 4> libDynamicStates;
+	VkDescriptorSetLayout libSetLayouts[3]{ VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
+	uint32 libSetLayoutCount = 0;
+	bool needsLayout = false;
+	bool usesRobustness = false;
+
+	switch (libType)
+	{
+	case VulkanPipelineLibrary::VERTEX_INPUT:
+		libraryInfo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT;
+		pipelineInfo.pVertexInputState = &vertexInputInfo;
+		pipelineInfo.pInputAssemblyState = &inputAssembly;
+		break;
+	case VulkanPipelineLibrary::PRE_RASTERIZATION:
+	{
+		libraryInfo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+		if (!m_vkVertexShader || m_vkVertexShader->GetShaderModule() == VK_NULL_HANDLE)
+			return VK_NULL_HANDLE;
+		stages.emplace_back(vkRenderer->CreatePipelineShaderStageCreateInfo(VK_SHADER_STAGE_VERTEX_BIT, m_vkVertexShader->GetShaderModule(), "main"));
+		if (m_vkGeometryShader)
+		{
+			if (m_vkGeometryShader->GetShaderModule() == VK_NULL_HANDLE)
+				return VK_NULL_HANDLE;
+			stages.emplace_back(vkRenderer->CreatePipelineShaderStageCreateInfo(VK_SHADER_STAGE_GEOMETRY_BIT, m_vkGeometryShader->GetShaderModule(), "main"));
+		}
+		pipelineInfo.pViewportState = &viewportState;
+		pipelineInfo.pRasterizationState = &rasterizer;
+		libDynamicStates.emplace_back(VK_DYNAMIC_STATE_VIEWPORT);
+		libDynamicStates.emplace_back(VK_DYNAMIC_STATE_SCISSOR);
+		if (HasDynamicState(VK_DYNAMIC_STATE_DEPTH_BIAS))
+			libDynamicStates.emplace_back(VK_DYNAMIC_STATE_DEPTH_BIAS);
+		// set 0 is the vertex shader, set 2 the geometry shader. Sets used by other stages stay empty (allowed with independent sets)
+		libSetLayouts[0] = m_vkrObjPipeline->m_vertexDSL;
+		libSetLayoutCount = 1;
+		if (m_vkGeometryShader)
+		{
+			libSetLayouts[2] = m_vkrObjPipeline->m_geometryDSL;
+			libSetLayoutCount = 3;
+		}
+		needsLayout = true;
+		usesRobustness = true;
+		break;
+	}
+	case VulkanPipelineLibrary::FRAGMENT_SHADER:
+		libraryInfo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
+		if (m_vkPixelShader)
+		{
+			if (m_vkPixelShader->GetShaderModule() == VK_NULL_HANDLE)
+				return VK_NULL_HANDLE;
+			stages.emplace_back(vkRenderer->CreatePipelineShaderStageCreateInfo(VK_SHADER_STAGE_FRAGMENT_BIT, m_vkPixelShader->GetShaderModule(), "main"));
+			libSetLayouts[1] = m_vkrObjPipeline->m_pixelDSL;
+			libSetLayoutCount = 2;
+		}
+		pipelineInfo.pDepthStencilState = &depthStencilState;
+		pipelineInfo.pMultisampleState = &multisampling;
+		needsLayout = true;
+		usesRobustness = true;
+		break;
+	case VulkanPipelineLibrary::FRAGMENT_OUTPUT:
+		libraryInfo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
+		pipelineInfo.pColorBlendState = &colorBlending;
+		pipelineInfo.pMultisampleState = &multisampling;
+		if (HasDynamicState(VK_DYNAMIC_STATE_BLEND_CONSTANTS))
+			libDynamicStates.emplace_back(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+		break;
+	default:
+		cemu_assert_suspicious();
+		return VK_NULL_HANDLE;
+	}
+
+	if (libType != VulkanPipelineLibrary::VERTEX_INPUT)
+		pipelineInfo.renderPass = m_renderPassObj->m_renderPass;
+
+	pipelineInfo.stageCount = (uint32)stages.size();
+	pipelineInfo.pStages = stages.empty() ? nullptr : stages.data();
+
+	VkPipelineDynamicStateCreateInfo libDynamicState{};
+	if (!libDynamicStates.empty())
+	{
+		libDynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+		libDynamicState.dynamicStateCount = (uint32)libDynamicStates.size();
+		libDynamicState.pDynamicStates = libDynamicStates.data();
+		pipelineInfo.pDynamicState = &libDynamicState;
+	}
+
+	VkPipelineLayout libLayout = VK_NULL_HANDLE;
+	if (needsLayout)
+	{
+		libLayout = _createIndependentSetsLayout(device, libSetLayouts, libSetLayoutCount);
+		if (libLayout == VK_NULL_HANDLE)
+			return VK_NULL_HANDLE;
+		pipelineInfo.layout = libLayout;
+	}
+
+	void* prevStruct = nullptr;
+	VkPipelineRobustnessCreateInfoEXT pipelineRobustnessCreateInfo{};
+	if (usesRobustness && vkRenderer->m_featureControl.deviceExtensions.pipeline_robustness && m_requestRobustBufferAccess)
+	{
+		pipelineRobustnessCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_ROBUSTNESS_CREATE_INFO_EXT;
+		pipelineRobustnessCreateInfo.pNext = prevStruct;
+		prevStruct = &pipelineRobustnessCreateInfo;
+		pipelineRobustnessCreateInfo.storageBuffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_EXT;
+		pipelineRobustnessCreateInfo.uniformBuffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_EXT;
+		pipelineRobustnessCreateInfo.vertexInputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT_EXT;
+		pipelineRobustnessCreateInfo.images = VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DEVICE_DEFAULT_EXT;
+	}
+	libraryInfo.pNext = prevStruct;
+	pipelineInfo.pNext = &libraryInfo;
+
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	VkResult result;
+	{
+		std::shared_lock lock(vkRenderer->m_pipeline_cache_save_mutex);
+		result = vkCreateGraphicsPipelines(device, vkRenderer->m_pipeline_cache, 1, &pipelineInfo, nullptr, &pipeline);
+	}
+	// the library keeps what it needs from the layout, it is not referenced after creation
+	if (libLayout != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout(device, libLayout, nullptr);
+	if (result != VK_SUCCESS)
+	{
+		cemuLog_log(LogType::Force, "Vulkan: Failed to create pipeline library (type {}). Error {}", libType, (sint32)result);
+		return VK_NULL_HANDLE;
+	}
+	vkRenderer->m_pipeline_cache_semaphore.notify();
+	return pipeline;
+}
+
+void PipelineCompiler::BuildLibrariesAndLink()
+{
+	PipelineLibrarySet* librarySet = m_vkrObjPipeline->m_librarySet;
+	if (!librarySet)
+		return;
+	if (m_vkrObjPipeline->GetPipeline() != VK_NULL_HANDLE || m_vkrObjPipeline->HasLinkedPipeline())
+		return;
+	if (librarySet->AnyFailed())
+		return;
+
+	// shader stages have to be compiled before libraries can be made from them
+	if (m_vkVertexShader && !m_vkVertexShader->IsCompiled())
+		m_vkVertexShader->PreponeCompilation(false);
+	if (m_vkPixelShader && !m_vkPixelShader->IsCompiled())
+		m_vkPixelShader->PreponeCompilation(false);
+	if (m_vkGeometryShader && !m_vkGeometryShader->IsCompiled())
+		m_vkGeometryShader->PreponeCompilation(false);
+
+	bool allBuilt = true;
+	for (uint8 i = 0; i < VulkanPipelineLibrary::LIB_TYPE_COUNT; i++)
+	{
+		PipelineLibrary* lib = librarySet->libs[i];
+		if (!VulkanPipelineLibrary::TryClaim(lib))
+		{
+			// already ready, failed or being built by another thread. If it's still being built the render thread links later
+			if (lib->state.load(std::memory_order_acquire) != PipelineLibrary::STATE::READY)
+				allBuilt = false;
+			continue;
+		}
+		VulkanPipelineLibrary::FinishBuild(lib, BuildLibrary(i));
+		if (lib->state.load(std::memory_order_acquire) != PipelineLibrary::STATE::READY)
+			return; // failed
+	}
+	if (allBuilt)
+		VulkanPipelineLibrary::TryLink(m_vkrObjPipeline);
+}
+
 bool PipelineCompiler::InitFromCurrentGPUState(PipelineInfo* pipelineInfo, const LatteContextRegister& latteRegister, VKRObjectRenderPass* renderPassObj, bool requireRobustBufferAccess)
 {
 	VulkanRenderer* vkRenderer = VulkanRenderer::GetInstance();
@@ -936,6 +1280,8 @@ bool PipelineCompiler::InitFromCurrentGPUState(PipelineInfo* pipelineInfo, const
 	// ##########################################################################################################################################
 
 	pipelineInfo->m_vkrObjPipeline->m_pipelineLayout = m_pipelineLayout;
+
+	InitPipelineLibraries(vkRenderer, pipelineInfo);
 
 	// increment ref counter for vkrObjPipeline and renderpass object to make sure they dont get released while we are using them
 	m_vkrObjPipeline->incRef();
@@ -1122,7 +1468,86 @@ bool PipelineCompiler::CalcRobustBufferAccessRequirement(LatteDecompilerShader* 
 
 static std::vector<std::thread> s_compileThreads;
 static std::atomic_bool s_compileThreadsShutdownSignal{};
-static ConcurrentQueue<PipelineCompiler*> s_pipelineCompileRequests;
+// Compile queue that prefers what is on screen right now. A plain first-in-first-out queue compiles, during a burst of new
+// pipelines (e.g. when entering a new area), things that were only visible for a moment before what is in view now.
+// Each pipeline has a "last needed" tick which is bumped every time a drawcall using it is skipped, and the job with the
+// most recent tick is picked first. Every few picks the oldest job is taken instead, so nothing waits forever
+class PipelineCompileQueue
+{
+public:
+	void push(PipelineCompiler* request)
+	{
+		std::unique_lock lock(m_mutex);
+		if (request && request->m_vkrObjPipeline)
+			request->m_vkrObjPipeline->m_lastNeededTick.store(NextTick(), std::memory_order_relaxed);
+		m_entries.push_back({ request, m_nextSequence++ });
+		lock.unlock();
+		m_cv.notify_one();
+	}
+
+	// blocks until a request is available. nullptr entries are used to wake up threads on shutdown
+	PipelineCompiler* pop()
+	{
+		std::unique_lock lock(m_mutex);
+		m_cv.wait(lock, [this] { return !m_entries.empty(); });
+		size_t pick = 0;
+		const bool takeOldest = (++m_pickCounter % kOldestEveryNthPick) == 0;
+		uint64 bestKey = 0;
+		for (size_t i = 0; i < m_entries.size(); i++)
+		{
+			const Entry& e = m_entries[i];
+			if (!e.request)
+			{
+				pick = i; // shutdown wake-up, always handle first
+				break;
+			}
+			if (takeOldest)
+			{
+				if (e.sequence < m_entries[pick].sequence)
+					pick = i;
+				continue;
+			}
+			uint64 key = e.request->m_vkrObjPipeline ? e.request->m_vkrObjPipeline->m_lastNeededTick.load(std::memory_order_relaxed) : 0;
+			// most recently needed first, ties go to the newest request
+			if (i == 0 || key > bestKey || (key == bestKey && e.sequence > m_entries[pick].sequence))
+			{
+				bestKey = key;
+				pick = i;
+			}
+		}
+		PipelineCompiler* request = m_entries[pick].request;
+		m_entries[pick] = m_entries.back();
+		m_entries.pop_back();
+		return request;
+	}
+
+	bool empty()
+	{
+		std::unique_lock lock(m_mutex);
+		return m_entries.empty();
+	}
+
+	static uint64 NextTick()
+	{
+		return s_tick.fetch_add(1, std::memory_order_relaxed) + 1;
+	}
+
+private:
+	struct Entry
+	{
+		PipelineCompiler* request;
+		uint64 sequence;
+	};
+	static constexpr uint32 kOldestEveryNthPick = 8;
+	static inline std::atomic<uint64> s_tick{ 0 };
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	std::vector<Entry> m_entries;
+	uint64 m_nextSequence = 0;
+	uint32 m_pickCounter = 0;
+};
+
+static PipelineCompileQueue s_pipelineCompileRequests;
 
 static void compilePipeline_thread(sint32 threadIndex)
 {
@@ -1132,12 +1557,22 @@ static void compilePipeline_thread(sint32 threadIndex)
 	// except for one thread which we always run at normal priority to prevent the opposite scenario where all compile threads are starved
 	if(threadIndex != 0)
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
+	// same idea on Linux/Android: without it the compile threads compete equally with the emulated CPU cores and the GPU thread
+	// for the fast cores, which on phones can push emulation onto the slow efficiency cores during shader compile bursts
+	if (threadIndex != 0)
+		SetCurrentThreadBackgroundPriority(10);
+	// and leave the fastest core to the render thread
+	KeepCurrentThreadOffFastestCores();
 #endif
 	while (!s_compileThreadsShutdownSignal)
 	{
 		PipelineCompiler* request = s_pipelineCompileRequests.pop();
 		if (!request)
 			continue;
+		// with pipeline libraries a working (fast-linked) pipeline is available as soon as its stage libraries are built
+		// libraries are shared, so later pipelines using the same shaders and state can be linked right away
+		request->BuildLibrariesAndLink();
 		request->Compile(true, false, true);
 		delete request;
 	}
@@ -1156,6 +1591,12 @@ void PipelineCompiler::CompileThreadPool_Start()
 		numCompileThreads = 2 + (cpuCoreCount - 3); // 2 plus one additionally for every extra core above 3
 
 	numCompileThreads = std::min(numCompileThreads, 8u); // cap at 8
+#if BOOST_PLAT_ANDROID
+	// phone CPUs (e.g. Snapdragon 8 Gen 2: 1 prime + 4 performance + 3 efficiency cores) only have a few cores left
+	// once the three emulated CPU cores and the GPU thread are running. More compile threads than that mostly
+	// compete with emulation and with each other
+	numCompileThreads = std::min(numCompileThreads, 3u);
+#endif
 
 	for (uint32_t i = 0; i < numCompileThreads; i++)
 	{
@@ -1186,4 +1627,10 @@ void PipelineCompiler::CompileThreadPool_Stop()
 void PipelineCompiler::CompileThreadPool_QueueCompilation(PipelineCompiler* v)
 {
 	s_pipelineCompileRequests.push(v);
+}
+
+void PipelineCompiler::CompileThreadPool_MarkNeeded(VKRObjectPipeline* pipelineObj)
+{
+	// no lock needed, the queue reads the tick when picking the next job
+	pipelineObj->m_lastNeededTick.store(PipelineCompileQueue::NextTick(), std::memory_order_relaxed);
 }

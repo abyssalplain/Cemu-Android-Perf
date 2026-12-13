@@ -216,11 +216,39 @@ public:
 	void SetPipeline(VkPipeline newPipeline);
 	VkPipeline GetPipeline() const { return m_pipeline; }
 
+	// a pipeline fast-linked from pre-built stage libraries (VK_EXT_graphics_pipeline_library)
+	// it is used until the fully optimized pipeline (m_pipeline) is available
+	void SetLinkedPipeline(VkPipeline newPipeline);
+	bool HasLinkedPipeline() const { return m_linkedPipeline.load(std::memory_order_acquire) != VK_NULL_HANDLE; }
+
+	struct ActivePipeline
+	{
+		VkPipeline pipeline;
+		VkPipelineLayout layout; // the layout descriptor sets have to be bound with for this pipeline
+	};
+	// returns the optimized pipeline if available, otherwise the linked one (or VK_NULL_HANDLE)
+	// pipeline and layout are returned together because the optimized pipeline can become available at any time from a compile thread
+	ActivePipeline GetActivePipeline() const
+	{
+		VkPipeline optimized = m_pipeline;
+		if (optimized != VK_NULL_HANDLE)
+			return { optimized, m_pipelineLayout };
+		return { m_linkedPipeline.load(std::memory_order_acquire), m_linkedPipelineLayout };
+	}
+
 	VkDescriptorSetLayout m_vertexDSL = VK_NULL_HANDLE, m_pixelDSL = VK_NULL_HANDLE, m_geometryDSL = VK_NULL_HANDLE;
 	VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+	// same descriptor set layouts as m_pipelineLayout but created with VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT, required for linked pipelines
+	VkPipelineLayout m_linkedPipelineLayout = VK_NULL_HANDLE;
+	// stage libraries this pipeline can be linked from (owned by the library cache, see VulkanPipelineLibrary.h)
+	struct PipelineLibrarySet* m_librarySet = nullptr;
+	// compile priority: set when the pipeline is queued and whenever a drawcall is skipped because it is not ready yet.
+	// Higher values (more recently needed) are compiled first, see the compile queue in VulkanPipelineCompiler.cpp
+	std::atomic<uint64> m_lastNeededTick{ 0 };
 
 private:
 	VkPipeline m_pipeline = VK_NULL_HANDLE;
+	std::atomic<VkPipeline> m_linkedPipeline{ VK_NULL_HANDLE };
 };
 
 class VKRObjectDescriptorSet : public VKRDestructibleObject

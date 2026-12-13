@@ -19,10 +19,37 @@ object NativeSettings {
     @JvmStatic
     external fun setAsyncShaderCompile(value: Boolean)
 
+    @JvmStatic
+    external fun getSpirvOptimizer(): Boolean
+
+    @JvmStatic
+    external fun setSpirvOptimizer(value: Boolean)
+
+    object TurnipRenderMode {
+        const val AUTO: Int = 0
+        const val SYSMEM: Int = 1
+        const val GMEM: Int = 2
+    }
+
+    @JvmStatic
+    external fun getTurnipRenderMode(): Int
+
+    @JvmStatic
+    external fun setTurnipRenderMode(value: Int)
+
+    @JvmStatic
+    external fun getSubmitBatch(): Int
+
+    @JvmStatic
+    external fun setSubmitBatch(draws: Int)
+
     object VSyncMode {
+        // Android has no tearing "off" mode: Off (0) falls back to the same mode as triple buffering (2),
+        // so the settings screen offers them as one choice
         const val OFF: Int = 0
         const val DOUBLE_BUFFERING: Int = 1
         const val TRIPLE_BUFFERING: Int = 2
+        const val MATCH_EMULATED_DISPLAY: Int = 3
     }
 
     @JvmStatic

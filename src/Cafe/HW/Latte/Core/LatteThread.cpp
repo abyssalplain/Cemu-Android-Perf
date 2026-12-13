@@ -9,6 +9,7 @@
 #include "WindowSystem.h"
 
 #include "Cafe/HW/Latte/Core/LatteBufferCache.h"
+#include "Cafe/HW/Latte/Core/LattePerfHint.h"
 
 #include "Cafe/HW/Latte/Renderer/Renderer.h"
 #include "Cafe/HW/Latte/Core/LatteTexture.h"
@@ -115,6 +116,10 @@ void LatteThread_HandleOSScreen()
 int Latte_ThreadEntry()
 {
 	SetThreadName("LatteThread");
+	// the render thread is the one thread whose speed sets the frame rate on phones: give it the fastest core
+	// (does nothing on devices where all cores are the same)
+	PinCurrentThreadToFastestCores();
+	LattePerfHint::RegisterGpuThread();
 	sint32 w,h;
 	WindowSystem::GetWindowPhysSize(w,h);
 
@@ -248,6 +253,7 @@ bool Latte_GetStopSignal()
 
 void LatteThread_Exit()
 {
+	LattePerfHint::Shutdown();
 	if (g_renderer)
 		g_renderer->Shutdown();
     // clean up vertex/uniform cache

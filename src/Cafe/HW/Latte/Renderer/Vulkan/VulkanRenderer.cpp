@@ -5,6 +5,8 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanTextureReadback.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/CocoaSurface.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.h"
+#include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineLibrary.h"
+#include "Cafe/HW/Latte/Core/LattePerfHint.h"
 
 #include "Cafe/HW/Latte/Core/LatteBufferCache.h"
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
@@ -50,7 +52,9 @@ const  std::vector<const char*> kOptionalDeviceExtensions =
 	VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
 	VK_KHR_PRESENT_ID_EXTENSION_NAME,
 	VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME,
-	VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME
+	VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME,
+	VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME,
+	VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
 };
 
 const std::vector<const char*> kRequiredDeviceExtensions =
@@ -210,14 +214,42 @@ void VulkanRenderer::DetermineVendor()
 	case 0x106B:
 		m_vendor = GfxVendor::Apple;
 		break;
+	case 0x5143: // Qualcomm (Adreno)
+		m_vendor = GfxVendor::Qualcomm;
+		break;
 	}
 
 	VkDriverId driverId = driverProperties.driverID;
 
 	if(driverId == VK_DRIVER_ID_MESA_RADV || driverId == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
 		m_vendor = GfxVendor::Mesa;
+	else if (driverId == VK_DRIVER_ID_MESA_TURNIP)
+		m_vendor = GfxVendor::Turnip;
+	else if (driverId == VK_DRIVER_ID_QUALCOMM_PROPRIETARY)
+		m_vendor = GfxVendor::Qualcomm;
 
 	cemuLog_log(LogType::Force, "Using GPU: {}", properties.properties.deviceName);
+
+	const char* vendorName = "generic";
+	switch (m_vendor)
+	{
+	case GfxVendor::AMD: vendorName = "amd"; break;
+	case GfxVendor::Intel: vendorName = "intel"; break;
+	case GfxVendor::Nvidia: vendorName = "nvidia"; break;
+	case GfxVendor::Apple: vendorName = "apple"; break;
+	case GfxVendor::Mesa: vendorName = "mesa"; break;
+	case GfxVendor::Qualcomm: vendorName = "qualcomm"; break;
+	case GfxVendor::Turnip: vendorName = "turnip"; break;
+	default: break;
+	}
+	cemuLog_log(LogType::Force, "GPU vendor/driver detected as: {}", vendorName);
+
+	// pipelineCacheUUID identifies which driver build can read a pipeline cache. Naming the cache file after it means that switching
+	// drivers (e.g. stock Qualcomm <-> Turnip on Android) or updating one no longer overwrites the cache of the other driver
+	std::string cacheUuid;
+	for (uint8 b : properties.properties.pipelineCacheUUID)
+		cacheUuid.append(fmt::format("{:02x}", b));
+	m_driverCacheTag = fmt::format("{}_{}", vendorName, cacheUuid);
 
 	if (m_featureControl.deviceExtensions.driver_properties)
 	{
@@ -275,13 +307,43 @@ void VulkanRenderer::GetDeviceFeatures()
 		prevStruct = &pprf;
 	}
 
+	VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gplf{};
+	if (m_featureControl.deviceExtensions.graphics_pipeline_library)
+	{
+		gplf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+		gplf.pNext = prevStruct;
+		prevStruct = &gplf;
+	}
+
+	// hostQueryReset is core in Vulkan 1.2. Both the instance and the device have to be 1.2+ to use the core struct and vkResetQueryPool
+	VkPhysicalDeviceHostQueryResetFeatures hqrf{};
+	bool canUseVulkan12 = false;
+	{
+		VkPhysicalDeviceProperties deviceProps{};
+		vkGetPhysicalDeviceProperties(m_physicalDevice, &deviceProps);
+		uint32 instanceVersion = VK_API_VERSION_1_0;
+		if (vkEnumerateInstanceVersion)
+			vkEnumerateInstanceVersion(&instanceVersion);
+		canUseVulkan12 = deviceProps.apiVersion >= VK_API_VERSION_1_2 && instanceVersion >= VK_API_VERSION_1_2;
+	}
+	if (canUseVulkan12)
+	{
+		hqrf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
+		hqrf.pNext = prevStruct;
+		prevStruct = &hqrf;
+	}
+
 	VkPhysicalDeviceFeatures2 physicalDeviceFeatures2{};
 	physicalDeviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 	physicalDeviceFeatures2.pNext = prevStruct;
 
 	vkGetPhysicalDeviceFeatures2(m_physicalDevice, &physicalDeviceFeatures2);
+	m_featureControl.deviceFeatures.host_query_reset = canUseVulkan12 && hqrf.hostQueryReset;
 
 	cemuLog_log(LogType::Force, "Vulkan: present_wait extension: {}", (pwf.presentWait && pidf.presentId) ? "supported" : "unsupported");
+	cemuLog_log(LogType::Force, "Vulkan: tile-GPU features: attachment_feedback_loop_layout {}, dynamic_rendering_local_read {}, external_memory_host {}, host_query_reset {}",
+		m_featureControl.deviceExtensions.attachment_feedback_loop_layout ? "yes" : "no", m_featureControl.deviceExtensions.dynamic_rendering_local_read ? "yes" : "no",
+		m_featureControl.deviceExtensions.external_memory_host ? "yes" : "no", m_featureControl.deviceFeatures.host_query_reset ? "yes" : "no");
 	m_featureControl.deviceFeatures.geometry_shader = physicalDeviceFeatures2.features.geometryShader;
 	m_featureControl.deviceFeatures.logic_op = physicalDeviceFeatures2.features.logicOp;
 	m_featureControl.deviceFeatures.sampler_anisotropy = physicalDeviceFeatures2.features.samplerAnisotropy;
@@ -296,6 +358,14 @@ void VulkanRenderer::GetDeviceFeatures()
 		pfcp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR;
 		pfcp.pNext = prevStruct;
 		prevStruct = &pfcp;
+	}
+
+	VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gplp{};
+	if (m_featureControl.deviceExtensions.graphics_pipeline_library)
+	{
+		gplp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT;
+		gplp.pNext = prevStruct;
+		prevStruct = &gplp;
 	}
 
 	VkPhysicalDeviceProperties2 prop2{};
@@ -339,6 +409,13 @@ void VulkanRenderer::GetDeviceFeatures()
 		if ( pprf.pipelineRobustness != VK_TRUE )
 			m_featureControl.deviceExtensions.pipeline_robustness = false;
 	}
+	if (m_featureControl.deviceExtensions.graphics_pipeline_library)
+	{
+		// only worth using if linking pre-built stages is fast, otherwise linking on the render thread would stutter
+		if (gplf.graphicsPipelineLibrary != VK_TRUE || gplp.graphicsPipelineLibraryFastLinking != VK_TRUE)
+			m_featureControl.deviceExtensions.graphics_pipeline_library = false;
+	}
+	cemuLog_log(LogType::Force, "Vulkan: graphics pipeline library with fast linking: {}", m_featureControl.deviceExtensions.graphics_pipeline_library ? "supported" : "unsupported");
 	// get limits
 	m_featureControl.limits.minUniformBufferOffsetAlignment = std::max(prop2.properties.limits.minUniformBufferOffsetAlignment, (VkDeviceSize)4);
 	m_featureControl.limits.nonCoherentAtomSize = std::max(prop2.properties.limits.nonCoherentAtomSize, (VkDeviceSize)4);
@@ -699,6 +776,25 @@ VulkanRenderer::VulkanRenderer()
 		deviceExtensionFeatures = &pipelineRobustnessFeature;
 		pipelineRobustnessFeature.pipelineRobustness = VK_TRUE;
 	}
+	// enable VK_EXT_graphics_pipeline_library
+	VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT graphicsPipelineLibraryFeature{};
+	if (m_featureControl.deviceExtensions.graphics_pipeline_library)
+	{
+		graphicsPipelineLibraryFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+		graphicsPipelineLibraryFeature.pNext = deviceExtensionFeatures;
+		deviceExtensionFeatures = &graphicsPipelineLibraryFeature;
+		graphicsPipelineLibraryFeature.graphicsPipelineLibrary = VK_TRUE;
+	}
+
+	// enable hostQueryReset (Vulkan 1.2 core)
+	VkPhysicalDeviceHostQueryResetFeatures hostQueryResetFeature{};
+	if (m_featureControl.deviceFeatures.host_query_reset)
+	{
+		hostQueryResetFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
+		hostQueryResetFeature.pNext = deviceExtensionFeatures;
+		deviceExtensionFeatures = &hostQueryResetFeature;
+		hostQueryResetFeature.hostQueryReset = VK_TRUE;
+	}
 
 	std::vector<const char*> used_extensions;
 	VkDeviceCreateInfo createInfo = CreateDeviceCreateInfo(queueCreateInfos, deviceFeatures, deviceExtensionFeatures, used_extensions);
@@ -811,10 +907,13 @@ VulkanRenderer::~VulkanRenderer()
 	SubmitCommandBuffer();
 	WaitDeviceIdle();
 	WaitCommandBufferFinished(GetCurrentCommandBufferId());
+	fenceWatcher_stop();
 	// shut down pipeline save thread
 	m_destructionRequested = true;
 	m_pipeline_cache_semaphore.notify();
 	m_pipeline_cache_save_thread.join();
+	// the save thread only saves 15 seconds after new pipelines were compiled, so save whatever came in since then
+	SavePipelineCacheToDisk(true);
 
 	vkDestroyPipelineCache(m_logicalDevice, m_pipeline_cache, nullptr);
 
@@ -1288,6 +1387,11 @@ VkDeviceCreateInfo VulkanRenderer::CreateDeviceCreateInfo(const std::vector<VkDe
 		used_extensions.emplace_back(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
 	if (m_featureControl.deviceExtensions.pipeline_robustness)
 		used_extensions.emplace_back(VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
+	if (m_featureControl.deviceExtensions.graphics_pipeline_library)
+	{
+		used_extensions.emplace_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+		used_extensions.emplace_back(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+	}
 
 	VkDeviceCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -1387,8 +1491,11 @@ bool VulkanRenderer::CheckDeviceExtensionSupport(const VkPhysicalDevice device, 
 	info.deviceExtensions.dynamic_rendering = false; // isExtensionAvailable(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 	info.deviceExtensions.depth_clip_enable = isExtensionAvailable(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
 	info.deviceExtensions.pipeline_robustness = isExtensionAvailable(VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
+	info.deviceExtensions.graphics_pipeline_library = isExtensionAvailable(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && isExtensionAvailable(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
 	// dynamic rendering doesn't provide any benefits for us right now. Driver implementations are very unoptimized as of Feb 2022
 	info.deviceExtensions.present_wait = isExtensionAvailable(VK_KHR_PRESENT_WAIT_EXTENSION_NAME) && isExtensionAvailable(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+	info.deviceExtensions.attachment_feedback_loop_layout = isExtensionAvailable("VK_EXT_attachment_feedback_loop_layout");
+	info.deviceExtensions.dynamic_rendering_local_read = isExtensionAvailable("VK_KHR_dynamic_rendering_local_read");
 
 	// check for validation layers and frame debuggers
 	info.usingDebugMarkerTool = false;
@@ -1847,6 +1954,7 @@ void VulkanRenderer::Initialize()
 {
 	Renderer::Initialize();
 	InitFirstCommandBuffer();
+	fenceWatcher_start();
 	CreatePipelineCache();
 	ImguiInit();
 	CreateNullObjects();
@@ -1859,6 +1967,7 @@ void VulkanRenderer::Shutdown()
 	// stop compilation threads
 	RendererShaderVk::Shutdown();
 	PipelineCompiler::CompileThreadPool_Stop();
+	VulkanPipelineLibrary::Clear();
 
 	DeleteFontTextures();
 	Renderer::Shutdown();
@@ -2142,8 +2251,128 @@ void VulkanRenderer::InitFirstCommandBuffer()
 
 	vkCmdSetViewport(m_state.currentCommandBuffer, 0, 1, &m_state.currentViewport);
 	vkCmdSetScissor(m_state.currentCommandBuffer, 0, 1, &m_state.currentScissorRect);
+	gpuTimer_beginCommandBuffer();
 
 	m_state.resetCommandBufferState();
+}
+
+// GPU busy time: a timestamp at the start and the end of every command buffer while the debug overlay is on.
+// Summing (end - start) over the command buffers that finished during a frame gives the time the GPU spent on work,
+// without the gaps where it waited for the render thread
+void VulkanRenderer::gpuTimer_beginCommandBuffer()
+{
+	const uint32 index = m_commandBufferIndex;
+	m_gpuTimer.active[index] = false;
+	if (!performanceMonitor.vk.profileStages)
+		return;
+	if (!m_gpuTimer.checked)
+	{
+		m_gpuTimer.checked = true;
+		VkPhysicalDeviceProperties props{};
+		vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
+		m_gpuTimer.periodNs = props.limits.timestampPeriod;
+		if (props.limits.timestampComputeAndGraphics && props.limits.timestampPeriod > 0.0f)
+		{
+			VkQueryPoolCreateInfo info{};
+			info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+			info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+			info.queryCount = (uint32)m_commandBuffers.size() * 2;
+			m_gpuTimer.supported = vkCreateQueryPool(m_logicalDevice, &info, nullptr, &m_gpuTimer.pool) == VK_SUCCESS;
+		}
+		cemuLog_log(LogType::Force, "Vulkan: GPU timestamps {}", m_gpuTimer.supported ? "available" : "not available");
+	}
+	if (!m_gpuTimer.supported)
+		return;
+	vkCmdResetQueryPool(m_state.currentCommandBuffer, m_gpuTimer.pool, index * 2, 2);
+	vkCmdWriteTimestamp(m_state.currentCommandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_gpuTimer.pool, index * 2);
+	m_gpuTimer.active[index] = true;
+}
+
+void VulkanRenderer::gpuTimer_endCommandBuffer()
+{
+	if (m_gpuTimer.active[m_commandBufferIndex])
+		vkCmdWriteTimestamp(m_state.currentCommandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_gpuTimer.pool, m_commandBufferIndex * 2 + 1);
+}
+
+void VulkanRenderer::gpuTimer_commandBufferFinished(uint32 index)
+{
+	if (!m_gpuTimer.active[index])
+		return;
+	m_gpuTimer.active[index] = false;
+	uint64 timestamps[2];
+	if (vkGetQueryPoolResults(m_logicalDevice, m_gpuTimer.pool, index * 2, 2, sizeof(timestamps), timestamps, sizeof(uint64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+		return;
+	if (timestamps[1] <= timestamps[0])
+		return;
+	performanceMonitor.vk.gpuBusyNsCurrent += (uint64)((double)(timestamps[1] - timestamps[0]) * (double)m_gpuTimer.periodNs);
+	performanceMonitor.vk.gpuBusyCmdBuffersCurrent++;
+}
+
+void VulkanRenderer::fenceWatcher_start()
+{
+	m_fenceWatcher.stop = false;
+	m_fenceWatcher.submitted = m_numSubmittedCmdBuffers;
+	m_fenceWatcher.finished = m_countCommandBufferFinished;
+	m_fenceWatcher.thread = std::thread(&VulkanRenderer::fenceWatcher_threadFunc, this);
+	m_fenceWatcher.active = true;
+	cemuLog_log(LogType::Force, "Vulkan: command buffer completion is tracked on a helper thread");
+}
+
+void VulkanRenderer::fenceWatcher_stop()
+{
+	if (!m_fenceWatcher.active)
+		return;
+	{
+		std::lock_guard lock(m_fenceWatcher.mutex);
+		m_fenceWatcher.stop = true;
+	}
+	m_fenceWatcher.submittedCv.notify_all();
+	m_fenceWatcher.thread.join();
+	m_fenceWatcher.active = false;
+}
+
+void VulkanRenderer::fenceWatcher_notifySubmitted()
+{
+	{
+		std::lock_guard lock(m_fenceWatcher.mutex);
+		m_fenceWatcher.submitted.store(m_numSubmittedCmdBuffers, std::memory_order_release);
+	}
+	m_fenceWatcher.submittedCv.notify_one();
+}
+
+// Waits for command buffers in the order they were submitted. Command buffer number n always uses fence n % pool size.
+// The render thread only resets and reuses a fence after this thread has reported it finished, and this thread only
+// waits on a fence after the render thread has submitted it, so the two never use the same fence at the same time
+void VulkanRenderer::fenceWatcher_threadFunc()
+{
+	SetThreadName("VkFenceWatch");
+	KeepCurrentThreadOffFastestCores();
+	uint64 next = m_fenceWatcher.finished.load();
+	while (true)
+	{
+		{
+			std::unique_lock lock(m_fenceWatcher.mutex);
+			m_fenceWatcher.submittedCv.wait(lock, [&] { return m_fenceWatcher.stop.load() || m_fenceWatcher.submitted.load(std::memory_order_acquire) > next; });
+			if (m_fenceWatcher.submitted.load(std::memory_order_acquire) <= next)
+				break; // stop requested and nothing left to wait for
+		}
+		VkFence fence = m_cmd_buffer_fences[next % m_cmd_buffer_fences.size()];
+		VkResult result = vkWaitForFences(m_logicalDevice, 1, &fence, VK_TRUE, 100'000'000); // 100 ms, then check again
+		if (result == VK_TIMEOUT)
+			continue;
+		if (result != VK_SUCCESS)
+		{
+			cemuLog_log(LogType::Force, "Vulkan: fence watcher vkWaitForFences returned {}", (sint32)result);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			continue;
+		}
+		next++;
+		{
+			std::lock_guard lock(m_fenceWatcher.mutex);
+			m_fenceWatcher.finished.store(next, std::memory_order_release);
+		}
+		m_fenceWatcher.finishedCv.notify_all();
+	}
 }
 
 void VulkanRenderer::ProcessFinishedCommandBuffers()
@@ -2151,9 +2380,16 @@ void VulkanRenderer::ProcessFinishedCommandBuffers()
 	bool finishedCmdBuffers = false;
 	while (m_commandBufferSyncIndex != m_commandBufferIndex)
 	{
-		VkResult fenceStatus = vkGetFenceStatus(m_logicalDevice, m_cmd_buffer_fences[m_commandBufferSyncIndex]);
+		// the fence watcher thread reports completion, so the render thread never asks the driver (vkGetFenceStatus blocked
+		// for milliseconds on Turnip). m_countCommandBufferFinished is the number of the command buffer at m_commandBufferSyncIndex
+		VkResult fenceStatus;
+		if (m_fenceWatcher.active)
+			fenceStatus = m_fenceWatcher.finished.load(std::memory_order_acquire) > m_countCommandBufferFinished ? VK_SUCCESS : VK_NOT_READY;
+		else
+			fenceStatus = vkGetFenceStatus(m_logicalDevice, m_cmd_buffer_fences[m_commandBufferSyncIndex]);
 		if (fenceStatus == VK_SUCCESS)
 		{
+			gpuTimer_commandBufferFinished(m_commandBufferSyncIndex);
 			ProcessDestructionQueue();
 			m_uniformVarBufferReadIndex = m_cmdBufferUniformRingbufIndices[m_commandBufferSyncIndex];
 			m_commandBufferSyncIndex = (m_commandBufferSyncIndex + 1) % m_commandBuffers.size();
@@ -2178,7 +2414,16 @@ void VulkanRenderer::ProcessFinishedCommandBuffers()
 
 void VulkanRenderer::WaitForNextFinishedCommandBuffer()
 {
+	LatteStageTimer gpuWaitTimer(performanceMonitor.vk.gpuTime_gpuWait);
 	cemu_assert_debug(m_commandBufferSyncIndex != m_commandBufferIndex);
+	if (m_fenceWatcher.active)
+	{
+		std::unique_lock lock(m_fenceWatcher.mutex);
+		m_fenceWatcher.finishedCv.wait(lock, [&] { return m_fenceWatcher.finished.load(std::memory_order_acquire) > m_countCommandBufferFinished; });
+		lock.unlock();
+		ProcessFinishedCommandBuffers();
+		return;
+	}
 	// wait on least recently submitted command buffer
 	VkResult result = vkWaitForFences(m_logicalDevice, 1, &m_cmd_buffer_fences[m_commandBufferSyncIndex], true, UINT64_MAX);
 	if (result == VK_TIMEOUT)
@@ -2199,6 +2444,7 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 
 	occlusionQuery_notifyEndCommandBuffer();
 
+	gpuTimer_endCommandBuffer();
 	vkEndCommandBuffer(m_state.currentCommandBuffer);
 
 	VkSubmitInfo submitInfo = {};
@@ -2237,6 +2483,8 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 	if (result != VK_SUCCESS)
 		UnrecoverableError(fmt::format("failed to submit command buffer. Error {}", result).c_str());
 	m_numSubmittedCmdBuffers++;
+	if (m_fenceWatcher.active)
+		fenceWatcher_notifySubmitted();
 
 	// check if any previously submitted command buffers have finished execution
 	ProcessFinishedCommandBuffers();
@@ -2272,10 +2520,13 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 	// reset states which are bound to a command buffer
 	m_state.resetCommandBufferState();
 
+	gpuTimer_beginCommandBuffer();
 	occlusionQuery_notifyBeginCommandBuffer();
 
 	m_recordedDrawcalls = 0;
-	m_submitThreshold = 300;
+	// draws per command buffer before it is handed to the GPU. Smaller batches let the GPU start sooner, so it is further
+	// along when the game asks to sync (texture readbacks, GX2DrawDone). Cemu's default is 300
+	m_submitThreshold = (uint32)std::clamp<sint32>(GetConfig().vk_submit_batch, 10, 1000);
 	m_submitOnIdle = false;
 }
 
@@ -2309,24 +2560,92 @@ void VulkanRenderer::WaitCommandBufferFinished(uint64 commandBufferId)
 		WaitForNextFinishedCommandBuffer();
 }
 
+fs::path VulkanRenderer::GetPipelineCacheFilePath(bool legacyName) const
+{
+	const auto dir = ActiveSettings::GetCachePath("shaderCache/driver/vk");
+	if (legacyName || m_driverCacheTag.empty())
+		return dir / fmt::format("{:016x}.bin", CafeSystem::GetForegroundTitleId());
+	return dir / fmt::format("{:016x}_{}.bin", CafeSystem::GetForegroundTitleId(), m_driverCacheTag);
+}
+
+bool VulkanRenderer::SavePipelineCacheToDisk(bool waitForLock)
+{
+	if (CafeSystem::GetForegroundTitleId() == 0)
+		return true; // no title running, nothing to save the cache under
+	std::unique_lock fileLock(m_pipelineCacheFileMutex);
+	// always prioritize the compiler threads over saving
+	// avoid calling stalling lock() since it will block other threads from entering even when the lock is currently held in shared mode
+	if (waitForLock)
+		m_pipeline_cache_save_mutex.lock();
+	else if (!m_pipeline_cache_save_mutex.try_lock())
+		return false;
+
+	size_t size = 0;
+	VkResult res = vkGetPipelineCacheData(m_logicalDevice, m_pipeline_cache, &size, nullptr);
+	if (res != VK_SUCCESS || size == 0 || size == m_pipelineCacheSavedSize)
+	{
+		m_pipeline_cache_save_mutex.unlock();
+		return res == VK_SUCCESS;
+	}
+	std::vector<uint8_t> cacheData(size);
+	res = vkGetPipelineCacheData(m_logicalDevice, m_pipeline_cache, &size, cacheData.data());
+	m_pipeline_cache_save_mutex.unlock();
+	if (res != VK_SUCCESS)
+	{
+		cemuLog_log(LogType::Force, "can't retrieve pipeline cache data: 0x{:x}", res);
+		return false;
+	}
+	cacheData.resize(size);
+
+	const auto filename = GetPipelineCacheFilePath(false);
+	std::error_code ec;
+	fs::create_directories(filename.parent_path(), ec);
+	// write to a temporary file and then rename it over the old one. A rename either fully happens or not at all, so if the app
+	// is killed mid-write (common on Android) the previous cache survives instead of being left truncated
+	fs::path tempFilename = filename;
+	tempFilename += ".tmp";
+	{
+		auto file = std::ofstream(tempFilename, std::ios::out | std::ios::binary | std::ios::trunc);
+		if (!file.is_open())
+		{
+			cemuLog_log(LogType::Force, "can't write pipeline cache to disk");
+			return false;
+		}
+		file.write((char*)cacheData.data(), cacheData.size());
+		file.close();
+		if (file.fail())
+		{
+			cemuLog_log(LogType::Force, "can't write pipeline cache to disk");
+			fs::remove(tempFilename, ec);
+			return false;
+		}
+	}
+	fs::rename(tempFilename, filename, ec);
+	if (ec)
+	{
+		cemuLog_log(LogType::Force, "can't replace pipeline cache file: {}", ec.message());
+		fs::remove(tempFilename, ec);
+		return false;
+	}
+	m_pipelineCacheSavedSize = size;
+	cemuLog_logDebug(LogType::Force, "pipeline cache saved");
+	return true;
+}
+
+void VulkanRenderer::FlushPipelineCacheToDisk()
+{
+	if (m_pipeline_cache == VK_NULL_HANDLE)
+		return;
+	SavePipelineCacheToDisk(true);
+}
+
 void VulkanRenderer::PipelineCacheSaveThread(size_t cache_size)
 {
 	SetThreadName("vkDriverPlCache");
-	const auto dir = ActiveSettings::GetCachePath("shaderCache/driver/vk");
-	if (!fs::exists(dir))
 	{
-		try
-		{
-			fs::create_directories(dir);
-		}
-		catch (const std::exception& ex)
-		{
-			cemuLog_log(LogType::Force, "can't create vulkan pipeline cache directory \"{}\": {}", _pathToUtf8(dir), ex.what());
-			return;
-		}
+		std::unique_lock fileLock(m_pipelineCacheFileMutex);
+		m_pipelineCacheSavedSize = cache_size;
 	}
-
-	const auto filename = dir / fmt::format(L"{:016x}.bin", CafeSystem::GetForegroundTitleId());
 
 	while (true)
 	{
@@ -2341,47 +2660,13 @@ void VulkanRenderer::PipelineCacheSaveThread(size_t cache_size)
 				return;
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
 		}
-
-		// always prioritize the compiler threads over this thread
-		// avoid calling stalling lock() since it will block other threads from entering even when the lock is currently held in shared mode
-		while (!m_pipeline_cache_save_mutex.try_lock())
+		// reset before saving so pipelines compiled while saving trigger another save
+		m_pipeline_cache_semaphore.reset();
+		while (!SavePipelineCacheToDisk(false))
+		{
+			if (m_destructionRequested)
+				return;
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
-
-		size_t size = 0;
-		VkResult res = vkGetPipelineCacheData(m_logicalDevice, m_pipeline_cache, &size, nullptr);
-		if (res == VK_SUCCESS && size > 0 && size != cache_size)
-		{
-			std::vector<uint8_t> cacheData(size);
-			res = vkGetPipelineCacheData(m_logicalDevice, m_pipeline_cache, &size, cacheData.data());
-			m_pipeline_cache_semaphore.reset();
-			m_pipeline_cache_save_mutex.unlock();
-
-			if (res == VK_SUCCESS)
-			{
-
-				auto file = std::ofstream(filename, std::ios::out | std::ios::binary);
-				if (file.is_open())
-				{
-					file.write((char*)cacheData.data(), cacheData.size());
-					file.close();
-
-					cache_size = size;
-					cemuLog_logDebug(LogType::Force, "pipeline cache saved");
-				}
-				else
-				{
-					cemuLog_log(LogType::Force, "can't write pipeline cache to disk");
-				}
-			}
-			else
-			{
-				cemuLog_log(LogType::Force, "can't retrieve pipeline cache data: 0x{:x}", res);
-			}
-		}
-		else
-		{
-			m_pipeline_cache_semaphore.reset();
-			m_pipeline_cache_save_mutex.unlock();
 		}
 	}
 }
@@ -2392,7 +2677,11 @@ void VulkanRenderer::CreatePipelineCache()
 	const auto dir = ActiveSettings::GetCachePath("shaderCache/driver/vk");
 	if (fs::exists(dir))
 	{
-		const auto filename = dir / fmt::format("{:016x}.bin", CafeSystem::GetForegroundTitleId());
+		// prefer the cache made by this exact driver. Fall back to the old shared file name (from before per-driver caches)
+		// so existing caches keep working. The driver ignores the data if it was made by a different driver
+		auto filename = GetPipelineCacheFilePath(false);
+		if (!fs::exists(filename))
+			filename = GetPipelineCacheFilePath(true);
 		auto file = std::ifstream(filename, std::ios::in | std::ios::binary | std::ios::ate);
 		if (file.is_open())
 		{
@@ -4065,6 +4354,32 @@ void VulkanRenderer::bufferCache_copyStreamoutToMainBuffer(uint32 srcOffset, uin
 
 void VulkanRenderer::AppendOverlayDebugInfo()
 {
+	// render thread timing, kept short and first: on a phone the overlay runs out of screen height
+	auto tscToMs = [](uint64 tsc) { return (double)PPCTimer_tscToMicroseconds(tsc) / 1000.0; };
+	auto& pm = performanceMonitor;
+	ImGui::Text("--- Performance ---");
+	// work: render thread time from the end of one swap to the next. swap: the SwapBuffers call itself
+	const double workMs = tscToMs(pm.gpuTime_frameTime.getPreviousFrameValue());
+	const double swapMs = tscToMs(pm.vk.gpuTime_swapTotal.getPreviousFrameValue());
+	ImGui::Text("Frame  %.1fms = work %.1f + swap %.1f", workMs + swapMs, workMs, swapMs);
+	// idle: waiting for the game's commands. decomp: shader decompiling. sync: pipelines the render thread had to compile itself
+	ImGui::Text("Wait   idle %.1f  decomp %.1f  sync %u (%.1f)", tscToMs(pm.gpuTime_idleTime.getPreviousFrameValue()),
+		tscToMs(pm.gpuTime_shaderCreate.getPreviousFrameValue()), pm.vk.numSyncPipelineCompilesPerFrame.get(),
+		tscToMs(pm.vk.gpuTime_syncPipelineCompile.getPreviousFrameValue()));
+	// blocked on the GPU (command buffers, readbacks), on readback data, on game fences
+	ImGui::Text("Waits  GPU %.1f  readback %.1f  fence %.1f", tscToMs(pm.vk.gpuTime_gpuWait.getPreviousFrameValue()),
+		tscToMs(pm.gpuTime_waitForAsync.getPreviousFrameValue()), tscToMs(pm.gpuTime_fenceTime.getPreviousFrameValue()));
+	// time the GPU spent executing this frame's command buffers, from GPU timestamps
+	ImGui::Text("GPU    busy %.1fms in %u batches", (double)pm.vk.gpuBusyNsPrevious / 1000000.0, pm.vk.gpuBusyCmdBuffersPrevious);
+	// skipped: pipeline still compiling. linked: drawn with a fast-linked pipeline while the optimized one compiles
+	ImGui::Text("Draws  %u  skipped %u  linked %u", pm.vk.drawsPrevious, pm.vk.numSkippedDrawsPerFrame.get(), pm.vk.numLinkedPipelineDrawsPerFrame.get());
+	if (IsSwapchainInfoValid(true))
+	{
+		const auto& chain = GetChainInfo(true);
+		const char* mode = chain.m_presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : chain.m_presentMode == VK_PRESENT_MODE_FIFO_KHR ? "fifo" : "other";
+		ImGui::Text("VSync  %s%s, %u images", mode, LatteTiming_IsUsingHostDrivenVSync() ? " (match display)" : "", (uint32)chain.m_swapchainImages.size());
+	}
+
 	ImGui::Text("--- Vulkan debug info ---");
 	ImGui::Text("GfxPipelines   %u", performanceMonitor.vk.numGraphicPipelines.get());
 	ImGui::Text("DescriptorSets %u", performanceMonitor.vk.numDescriptorSets.get());
@@ -4446,6 +4761,14 @@ void VKRObjectPipeline::SetPipeline(VkPipeline newPipeline)
 	m_pipeline = newPipeline;
 }
 
+void VKRObjectPipeline::SetLinkedPipeline(VkPipeline newPipeline)
+{
+	// only the first linked pipeline is kept. Linking may be attempted from the render thread and a compile thread at the same time
+	VkPipeline expected = VK_NULL_HANDLE;
+	if (!m_linkedPipeline.compare_exchange_strong(expected, newPipeline, std::memory_order_acq_rel))
+		vkDestroyPipeline(VulkanRenderer::GetInstance()->GetLogicalDevice(), newPipeline, nullptr);
+}
+
 VKRObjectPipeline::~VKRObjectPipeline()
 {
 	auto vkr = VulkanRenderer::GetInstance();
@@ -4454,6 +4777,12 @@ VKRObjectPipeline::~VKRObjectPipeline()
 		vkDestroyPipeline(vkr->GetLogicalDevice(), m_pipeline, nullptr);
 		performanceMonitor.vk.numGraphicPipelines.decrement();
 	}
+	VkPipeline linkedPipeline = m_linkedPipeline.load();
+	if (linkedPipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(vkr->GetLogicalDevice(), linkedPipeline, nullptr);
+	if (m_linkedPipelineLayout != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout(vkr->GetLogicalDevice(), m_linkedPipelineLayout, nullptr);
+	delete m_librarySet;
 	if (m_vertexDSL != VK_NULL_HANDLE)
 		vkDestroyDescriptorSetLayout(vkr->GetLogicalDevice(), m_vertexDSL, nullptr);
 	if (m_pixelDSL != VK_NULL_HANDLE)

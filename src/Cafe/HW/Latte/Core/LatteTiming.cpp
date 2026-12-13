@@ -50,11 +50,15 @@ bool LatteTiming_getCustomVsyncFrequency(sint32& customFrequency)
 }
 
 bool s_usingHostDrivenVSync = false;
+// when the display's refresh signal last produced an emulated vsync. If it stops (app in the background, screen off), the
+// virtual vsync timer takes over so the game never stalls waiting for a vsync
+std::atomic<uint64> s_lastHostDrivenVsync{0};
 
 void LatteTiming_EnableHostDrivenVSync()
 {
 	if (s_usingHostDrivenVSync)
 		return;
+	s_lastHostDrivenVsync = HighResolutionTimer::now().getTick();
 	VsyncDriver_startThread(LatteTiming_NotifyHostVSync);
 	s_usingHostDrivenVSync = true;
 }
@@ -128,6 +132,14 @@ void LatteTiming_NotifyHostVSync()
 	if (!LatteTiming_IsUsingHostDrivenVSync())
 		return;
 	auto nowTimePoint = HighResolutionTimer::now().getTick();
+#if defined(__ANDROID__)
+	// the Android vsync driver already passes on only refreshes that are a full emulated vsync period apart, judged by the
+	// display's own timestamps. Checking again with the time this runs would skip refreshes that were merely delivered late
+	s_lastHostVsync = nowTimePoint;
+	s_lastHostDrivenVsync = nowTimePoint;
+	LatteTiming_signalVsync();
+	return;
+#endif
 	auto dif = nowTimePoint - s_lastHostVsync;
 	auto vsyncPeriod = LatteTime_CalculateTimeBetweenVSync();
 
@@ -155,7 +167,8 @@ void LatteTiming_HandleTimedVsync()
 	uint64 currentTimer = HighResolutionTimer::now().getTick();
 	if( currentTimer >= LatteGPUState.timer_nextVSync )
 	{
-		if(!LatteTiming_IsUsingHostDrivenVSync())
+		// with host driven vsync, the timer only signals if the display's refresh signal has stopped for several periods
+		if (!LatteTiming_IsUsingHostDrivenVSync() || currentTimer - s_lastHostDrivenVsync.load() > LatteTime_CalculateTimeBetweenVSync() * 4)
 			LatteTiming_signalVsync();
 		// even if vsync is delegated to the host device, we still use this virtual vsync timer to check finished states
 		LatteQuery_UpdateFinishedQueries();

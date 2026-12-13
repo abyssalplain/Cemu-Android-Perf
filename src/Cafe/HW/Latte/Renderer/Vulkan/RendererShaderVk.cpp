@@ -157,6 +157,10 @@ public:
 	void CompilerThreadFunc()
 	{
 		SetThreadName("vkShaderComp");
+		// slightly below normal so emulation threads win the fast cores, but above the pipeline compile threads
+		// since compiled shaders are what pipeline compilation waits on. Only has an effect on Linux/Android
+		SetCurrentThreadBackgroundPriority(5);
+		KeepCurrentThreadOffFastestCores();
 		while (m_threadsActive.load(std::memory_order::relaxed))
 		{
 			s_compilationQueueCount.decrementWithWait();
@@ -353,9 +357,12 @@ void RendererShaderVk::CompileInternal(bool isRenderThread)
 	spv::SpvBuildLogger logger;
 
 	glslang::SpvOptions spvOptions;
-	spvOptions.disableOptimizer = false;
+	// the SPIR-V optimizer is a large part of the CPU cost of compiling a shader. The driver optimizes the shader again anyway,
+	// so it can be turned off to get shaders (and with them pipelines) ready sooner on slow CPUs
+	const bool useSpirvOptimizer = GetConfig().vk_spirv_optimizer.GetValue();
+	spvOptions.disableOptimizer = !useSpirvOptimizer;
 	spvOptions.validate = false;
-	spvOptions.optimizeSize = true;
+	spvOptions.optimizeSize = useSpirvOptimizer;
 	if (compileWithDebugInfo)
 	{
 		spvOptions.generateDebugInfo = true;

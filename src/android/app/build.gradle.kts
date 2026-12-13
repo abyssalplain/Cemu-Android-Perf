@@ -46,6 +46,7 @@ android {
     ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "info.cemu.cemu"
+        manifestPlaceholders["appLabel"] = "Cemu"
         minSdk = 30
         targetSdk = 35
         versionName = getVersionName()
@@ -85,6 +86,9 @@ android {
             applicationIdSuffix = ".debug"
         }
         release {
+            // perf branch: install next to other Cemu builds so they can be compared on the same phone
+            applicationIdSuffix = ".perf"
+            manifestPlaceholders["appLabel"] = "Cemu Perf"
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

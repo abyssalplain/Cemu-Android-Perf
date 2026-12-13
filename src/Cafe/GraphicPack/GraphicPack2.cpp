@@ -334,6 +334,10 @@ GraphicPack2::GraphicPack2(fs::path rulesPath, IniParser& rules)
 			m_gfx_vendor = GfxVendor::Nvidia;
 		else if (boost::iequals(*option_vendorFilter, "apple"))
 			m_gfx_vendor = GfxVendor::Apple;
+		else if (boost::iequals(*option_vendorFilter, "qualcomm"))
+			m_gfx_vendor = GfxVendor::Qualcomm;
+		else if (boost::iequals(*option_vendorFilter, "turnip"))
+			m_gfx_vendor = GfxVendor::Turnip;
 		else
 			cemuLog_log(LogType::Force, "Unknown value '{}' for vendorFilter", *option_vendorFilter);
 	}

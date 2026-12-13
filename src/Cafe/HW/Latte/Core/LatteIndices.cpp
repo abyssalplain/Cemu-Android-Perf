@@ -27,7 +27,12 @@ struct
 		uint32 outputCount;
 		Renderer::IndexAllocation indexAllocation;
 	};
-	std::array<CacheEntry, 8> entry;
+	// Upstream kept 8 entries, which BotW (thousands of draws per frame) cycles through constantly, so almost every draw
+	// converted its indices again. 128 entries with a pointer lookup lets repeated meshes (for example the same object in
+	// the shadow pass and the main pass) reuse the converted data until the next GPU wait flushes the cache
+	std::array<CacheEntry, 128> entry;
+	std::unordered_map<const void*, uint32> lookup; // index data pointer -> entry
+	uint32 nextEvict{0}; // entries are replaced round-robin, O(1)
 	uint64 currentUsageCounter{0};
 }LatteIndexCache{};
 
@@ -38,7 +43,10 @@ void LatteIndices_invalidate(const void* memPtr, uint32 size)
 		if (entry.lastPtr >= memPtr && (entry.lastPtr < ((uint8*)memPtr + size)) )
 		{
 			if(entry.lastPtr != nullptr)
+			{
 				g_renderer->indexData_releaseIndexMemory(entry.indexAllocation);
+				LatteIndexCache.lookup.erase(entry.lastPtr);
+			}
 			entry.lastPtr = nullptr;
 			entry.lastCount = 0;
 		}
@@ -47,6 +55,8 @@ void LatteIndices_invalidate(const void* memPtr, uint32 size)
 
 void LatteIndices_invalidateAll()
 {
+	if (LatteIndexCache.lookup.empty())
+		return;
 	for(auto& entry : LatteIndexCache.entry)
 	{
 		if (entry.lastPtr != nullptr)
@@ -54,6 +64,7 @@ void LatteIndices_invalidateAll()
 		entry.lastPtr = nullptr;
 		entry.lastCount = 0;
 	}
+	LatteIndexCache.lookup.clear();
 }
 
 uint64 LatteIndices_GetNextUsageIndex()
@@ -727,10 +738,13 @@ void LatteIndices_decode(const void* indexData, LatteIndexType indexType, uint32
 	// [ ] better cache implementation, allow to cache across frames
 
 	// reuse from cache if data didn't change
-	auto cacheEntry = std::find_if(LatteIndexCache.entry.begin(), LatteIndexCache.entry.end(), [indexData, count, primitiveMode, indexType](const auto& entry)
+	auto cacheEntry = LatteIndexCache.entry.end();
+	if (auto it = LatteIndexCache.lookup.find(indexData); it != LatteIndexCache.lookup.end())
 	{
-		return entry.lastPtr == indexData && entry.lastCount == count && entry.lastPrimitiveMode == primitiveMode && entry.lastIndexType == indexType;
-	});
+		auto& candidate = LatteIndexCache.entry[it->second];
+		if (candidate.lastPtr == indexData && candidate.lastCount == count && candidate.lastPrimitiveMode == primitiveMode && candidate.lastIndexType == indexType)
+			cacheEntry = LatteIndexCache.entry.begin() + it->second;
+	}
 	if (cacheEntry != LatteIndexCache.entry.end())
 	{
 		indexMin = cacheEntry->indexMin;
@@ -921,14 +935,23 @@ void LatteIndices_decode(const void* indexData, LatteIndexType indexType, uint32
 	}
 	g_renderer->indexData_uploadIndexMemory(indexAllocation);
 	performanceMonitor.cycle[performanceMonitor.cycleIndex].indexDataUploaded += indexOutputSize;
-	// get least recently used cache entry
-	auto lruEntry = std::min_element(LatteIndexCache.entry.begin(), LatteIndexCache.entry.end(), [](const auto& a, const auto& b)
+	// an entry for the same pointer (different count or type) is replaced in place, otherwise the next one round-robin
+	uint32 slot;
+	if (auto it = LatteIndexCache.lookup.find(indexData); it != LatteIndexCache.lookup.end())
+		slot = it->second;
+	else
 	{
-		return a.lastUsed < b.lastUsed;
-	});
+		slot = LatteIndexCache.nextEvict;
+		LatteIndexCache.nextEvict = (LatteIndexCache.nextEvict + 1) % (uint32)LatteIndexCache.entry.size();
+	}
+	auto lruEntry = LatteIndexCache.entry.begin() + slot;
 	// invalidate previous allocation
 	if(lruEntry->lastPtr != nullptr)
+	{
 		g_renderer->indexData_releaseIndexMemory(lruEntry->indexAllocation);
+		LatteIndexCache.lookup.erase(lruEntry->lastPtr);
+	}
+	LatteIndexCache.lookup[indexData] = slot;
 	// update cache
 	lruEntry->lastPtr = indexData;
 	lruEntry->lastCount = count;

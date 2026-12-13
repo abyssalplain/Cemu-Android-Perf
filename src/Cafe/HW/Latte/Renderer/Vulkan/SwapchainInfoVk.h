@@ -44,6 +44,7 @@ struct SwapchainInfoVk
 	static SwapchainSupportDetails QuerySwapchainSupport(VkSurfaceKHR surface, const VkPhysicalDevice& device);
 
 	VkPresentModeKHR ChoosePresentMode(const std::vector<VkPresentModeKHR>& modes);
+	VkPresentModeKHR ChoosePresentModeForVSync(const std::vector<VkPresentModeKHR>& modes);
 	VkSurfaceFormatKHR ChooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& formats) const;
 	VkExtent2D ChooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities) const;
 
@@ -81,6 +82,10 @@ struct SwapchainInfoVk
 	uint64 m_presentId = 1;
 	uint64 m_queueDepth = 0; // number of frames with pending presentation requests
 	uint64 m_maxQueued = 0; // the maximum number of frames with presentation requests.
+	// what ChoosePresentMode settled on, for the overlay
+	VkPresentModeKHR m_presentMode = VK_PRESENT_MODE_FIFO_KHR;
+	uint32 m_availablePresentModes = 0; // bit (1 << mode) for the core modes IMMEDIATE..FIFO_RELAXED
+	bool m_presentModeFallback = false; // the mode the VSync setting asks for is not offered by the surface
 
 
 	// swapchain image ringbuffer (indexed by swapchainImageIndex)

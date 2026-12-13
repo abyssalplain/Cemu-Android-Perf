@@ -208,8 +208,11 @@ VKFUNC_DEVICE(vkCmdEndTransformFeedbackEXT);
 VKFUNC_DEVICE(vkCreateQueryPool);
 VKFUNC_DEVICE(vkDestroyQueryPool);
 VKFUNC_DEVICE(vkCmdResetQueryPool);
+VKFUNC_DEVICE(vkResetQueryPool); // Vulkan 1.2 core (host query reset)
 VKFUNC_DEVICE(vkCmdBeginQuery);
 VKFUNC_DEVICE(vkCmdEndQuery);
+VKFUNC_DEVICE(vkCmdWriteTimestamp);
+VKFUNC_DEVICE(vkGetQueryPoolResults);
 VKFUNC_DEVICE(vkCmdCopyQueryPoolResults);
 
 // event

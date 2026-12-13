@@ -48,6 +48,10 @@ object NativeEmulation {
     @JvmStatic
     external fun resumeTitle()
 
+    // saves caches that would otherwise only be written later, in case Android kills the app while it is in the background
+    @JvmStatic
+    external fun onAppBackgrounded()
+
     @JvmStatic
     external fun initializeSystems()
 

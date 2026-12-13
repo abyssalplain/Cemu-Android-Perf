@@ -116,6 +116,8 @@ add_library(CemuCafe
   HW/Latte/Core/LatteOverlay.cpp
   HW/Latte/Core/LatteOverlay.h
   HW/Latte/Core/LattePerformanceMonitor.cpp
+  HW/Latte/Core/LattePerfHint.cpp
+  HW/Latte/Core/LattePerfHint.h
   HW/Latte/Core/LattePerformanceMonitor.h
   HW/Latte/Core/LattePM4.h
   HW/Latte/Core/LatteQuery.cpp
@@ -206,6 +208,8 @@ add_library(CemuCafe
   HW/Latte/Renderer/Vulkan/VulkanAPI.h
   HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
   HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.h
+  HW/Latte/Renderer/Vulkan/VulkanPipelineLibrary.cpp
+  HW/Latte/Renderer/Vulkan/VulkanPipelineLibrary.h
   HW/Latte/Renderer/Vulkan/VulkanPipelineStableCache.cpp
   HW/Latte/Renderer/Vulkan/VulkanPipelineStableCache.h
   HW/Latte/Renderer/Vulkan/VulkanQuery.cpp

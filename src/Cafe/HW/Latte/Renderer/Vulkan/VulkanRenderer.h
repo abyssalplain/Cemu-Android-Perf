@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Cafe/HW/Latte/Renderer/Renderer.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
@@ -142,7 +143,7 @@ class VulkanRenderer : public Renderer
 
 	static const inline int TEXTURE_READBACK_SIZE = 32 * 1024 * 1024; // 32 MB
 
-	static const inline int OCCLUSION_QUERY_POOL_SIZE = 1024;
+	static const inline int OCCLUSION_QUERY_POOL_SIZE = 4096; // render-pass mode (host query reset) uses one query per render pass a query spans
 
 public:
 
@@ -245,6 +246,12 @@ public:
 	void DrawEmptyFrame(bool mainWindow) override;
 
 	void InitFirstCommandBuffer();
+	// fence watcher: a helper thread waits for submitted command buffers to finish, so the render thread
+	// never has to ask the driver (vkGetFenceStatus can block for a long time on some drivers)
+	void fenceWatcher_start();
+	void fenceWatcher_stop();
+	void fenceWatcher_threadFunc();
+	void fenceWatcher_notifySubmitted();
 	void ProcessFinishedCommandBuffers();
 	void WaitForNextFinishedCommandBuffer();
 	void SubmitCommandBuffer(VkSemaphore signalSemaphore = VK_NULL_HANDLE, VkSemaphore waitSemaphore = VK_NULL_HANDLE);
@@ -264,6 +271,9 @@ public:
 	std::vector<VKRDestructibleObject*> m_destructionQueue;
 
 	void PipelineCacheSaveThread(size_t cache_size);
+	// writes the driver pipeline cache to disk now if it changed since the last save. Safe to call from any thread
+	// used on Android when the app goes to the background, since it may be killed without the save thread getting a chance to run
+	void FlushPipelineCacheToDisk();
 
 	void ClearColorbuffer(bool padView) override;
 	void ClearColorImageRaw(VkImage image, uint32 sliceIndex, uint32 mipIndex, const VkClearColorValue& color, VkImageLayout inputLayout, VkImageLayout outputLayout);
@@ -468,6 +478,10 @@ private:
 			bool present_wait = false; // VK_KHR_present_wait
 			bool depth_clip_enable = false; // VK_EXT_depth_clip_enable
 			bool pipeline_robustness = false; // VK_EXT_pipeline_robustness
+			bool graphics_pipeline_library = false; // VK_EXT_graphics_pipeline_library + VK_KHR_pipeline_library, only set if fast linking is supported
+			// only reported for now (overlay/log), to judge which tile-GPU optimizations a driver allows
+			bool attachment_feedback_loop_layout = false; // VK_EXT_attachment_feedback_loop_layout
+			bool dynamic_rendering_local_read = false; // VK_KHR_dynamic_rendering_local_read
 		}deviceExtensions;
 
 		struct
@@ -478,6 +492,7 @@ private:
 			bool occlusion_query_precise;
 			bool depth_clamp;
 			bool vertex_pipeline_stores_and_atomics;
+			bool host_query_reset{ false }; // Vulkan 1.2 hostQueryReset: occlusion queries can be reset from the CPU, so they don't have to interrupt render passes
 		} deviceFeatures;
 
 		struct
@@ -598,6 +613,15 @@ private:
 	void occlusionQuery_updateState() override;
 	void occlusionQuery_notifyEndCommandBuffer();
 	void occlusionQuery_notifyBeginCommandBuffer();
+	// render-pass mode: queries live inside render passes, so they never force a render pass to end
+	void occlusionQuery_onRenderPassBegin();
+	void occlusionQuery_onRenderPassEnding();
+	void occlusionQuery_onRenderPassEnded();
+
+	// GPU busy time for the overlay
+	void gpuTimer_beginCommandBuffer();
+	void gpuTimer_endCommandBuffer();
+	void gpuTimer_commandBufferFinished(uint32 index);
 
 private:
 	std::vector<const char*> m_layerNames;
@@ -613,6 +637,13 @@ private:
 	std::shared_mutex m_pipeline_cache_save_mutex;
 	std::thread m_pipeline_cache_save_thread;
 	VkPipelineCache m_pipeline_cache{ nullptr };
+	// the driver cache only works with the driver that created it, so the file name includes the driver (see DetermineVendor)
+	std::string m_driverCacheTag;
+	std::mutex m_pipelineCacheFileMutex; // serializes writes of the cache file
+	size_t m_pipelineCacheSavedSize = 0; // size of the cache data at the last successful save, guarded by m_pipelineCacheFileMutex
+	fs::path GetPipelineCacheFilePath(bool legacyName) const;
+	// waitForLock = false: give up instead of blocking compile threads. Returns true if the file is up to date afterwards
+	bool SavePipelineCacheToDisk(bool waitForLock);
 	std::unordered_map<uint64, VkPipeline> m_backbufferBlitPipelineCache;
 	std::unordered_map<uint64, VkDescriptorSet> m_backbufferBlitDescriptorSetCache;
 	VkPipelineLayout m_pipelineLayout{nullptr};
@@ -674,6 +705,14 @@ private:
 	std::array<size_t, kCommandBufferPoolSize> m_cmdBufferUniformRingbufIndices {}; // index in the uniform ringbuffer
 	std::array<VkFence, kCommandBufferPoolSize> m_cmd_buffer_fences;
 	std::array<VkCommandBuffer, kCommandBufferPoolSize> m_commandBuffers;
+	struct
+	{
+		VkQueryPool pool{ VK_NULL_HANDLE };
+		bool checked{ false };
+		bool supported{ false };
+		float periodNs{ 1.0f };
+		std::array<bool, kCommandBufferPoolSize> active{};
+	}m_gpuTimer;
 	std::array<VkSemaphore, kCommandBufferPoolSize> m_commandBufferSemaphores;
 
 	VkSemaphore GetLastSubmittedCmdBufferSemaphore()
@@ -683,6 +722,18 @@ private:
 
 	uint64 m_numSubmittedCmdBuffers{};
 	uint64 m_countCommandBufferFinished{};
+	struct
+	{
+		bool active{ false };
+		std::thread thread;
+		std::mutex mutex;
+		std::condition_variable submittedCv; // watcher waits here for work
+		std::condition_variable finishedCv; // render thread waits here when it needs a command buffer to finish
+		std::atomic<uint64> submitted{ 0 }; // number of command buffers submitted (same as m_numSubmittedCmdBuffers)
+		std::atomic<uint64> finished{ 0 }; // number of command buffers the GPU has finished, in submission order
+		std::atomic<bool> stop{ false };
+	}m_fenceWatcher;
+
 
 	uint32 m_recordedDrawcalls{}; // number of drawcalls recorded into current command buffer
 	uint32 m_submitThreshold{}; // submit current buffer if recordedDrawcalls exceeds this number
@@ -721,6 +772,13 @@ private:
 		VkDeviceMemory memoryQueryResults;
 		uint64* ptrQueryResults;
 		std::vector<uint16> list_availableQueryIndices;
+		// render-pass mode (needs hostQueryReset). A Vulkan query must begin and end in the same render pass,
+		// or entirely outside of one. The old way kept queries outside, which ended the render pass twice per query.
+		// Now every query gets one piece per render pass it spans, query slots are reset from the CPU and results
+		// are copied out after the render pass ends
+		bool inRenderPassMode{ false };
+		std::vector<uint16> pendingResultCopies; // ended inside the current render pass, copy once it has ended
+		std::vector<std::pair<uint16, uint64>> pendingRelease; // slot, command buffer that last used it
 	}m_occlusionQueries;
 
 	// barrier

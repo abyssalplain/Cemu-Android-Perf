@@ -16,6 +16,14 @@
 #include <TlHelp32.h>
 #endif
 
+#if BOOST_OS_LINUX
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <sched.h>
+#include <fstream>
+#endif
+
 std::string& ltrim(std::string& str, const std::string& chars)
 {
 	str.erase(0, str.find_first_not_of(chars));
@@ -112,6 +120,98 @@ typedef struct tagTHREADNAME_INFO
 } THREADNAME_INFO;
 #pragma pack(pop)
 #endif
+
+void SetCurrentThreadBackgroundPriority(int niceValue)
+{
+#if BOOST_OS_LINUX
+	// on Linux (and Android) passing a thread id to setpriority changes only that thread
+	// raising the nice value never needs extra permissions
+	const pid_t tid = (pid_t)syscall(SYS_gettid);
+	if (setpriority(PRIO_PROCESS, (id_t)tid, std::clamp(niceValue, 0, 19)) != 0)
+		cemuLog_log(LogType::Force, "Failed to lower thread priority (errno {})", errno);
+#endif
+}
+
+#if BOOST_OS_LINUX
+// phones have CPU clusters of different speeds. The fastest cluster is the one with the highest maximum clock
+static const std::vector<int>& GetFastestCpuCores()
+{
+	static std::vector<int> s_fastest = []() {
+		std::vector<int> fastest;
+		long coreCount = sysconf(_SC_NPROCESSORS_CONF);
+		uint64 bestFreq = 0;
+		std::vector<std::pair<int, uint64>> freqs;
+		for (int cpu = 0; cpu < coreCount && cpu < CPU_SETSIZE; cpu++)
+		{
+			std::ifstream f(fmt::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpu));
+			uint64 freq = 0;
+			if (f >> freq)
+			{
+				freqs.emplace_back(cpu, freq);
+				bestFreq = std::max(bestFreq, freq);
+			}
+		}
+		// only meaningful if the cores actually differ, otherwise pinning would just restrict the scheduler
+		if (bestFreq != 0 && freqs.size() == (size_t)coreCount)
+		{
+			for (auto& [cpu, freq] : freqs)
+				if (freq == bestFreq)
+					fastest.emplace_back(cpu);
+			if (fastest.size() == freqs.size())
+				fastest.clear();
+		}
+		return fastest;
+	}();
+	return s_fastest;
+}
+
+#endif
+
+bool PinCurrentThreadToFastestCores()
+{
+#if BOOST_OS_LINUX
+	const auto& fastest = GetFastestCpuCores();
+	if (fastest.empty())
+	{
+		return false;
+	}
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	std::string cores;
+	for (int cpu : fastest)
+	{
+		CPU_SET(cpu, &set);
+		cores.append(cores.empty() ? "" : ",").append(std::to_string(cpu));
+	}
+	if (sched_setaffinity(0, sizeof(set), &set) != 0)
+	{
+		cemuLog_log(LogType::Force, "Failed to pin thread to cores {} (errno {})", cores, errno);
+		return false;
+	}
+	cemuLog_log(LogType::Force, "Render thread pinned to fastest core(s): {}", cores);
+	return true;
+#else
+	return false;
+#endif
+}
+
+void KeepCurrentThreadOffFastestCores()
+{
+#if BOOST_OS_LINUX
+	const auto& fastest = GetFastestCpuCores();
+	if (fastest.empty())
+		return;
+	long coreCount = sysconf(_SC_NPROCESSORS_CONF);
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	for (int cpu = 0; cpu < coreCount && cpu < CPU_SETSIZE; cpu++)
+	{
+		if (std::find(fastest.begin(), fastest.end(), cpu) == fastest.end())
+			CPU_SET(cpu, &set);
+	}
+	sched_setaffinity(0, sizeof(set), &set);
+#endif
+}
 
 void SetThreadName(const char* name)
 {

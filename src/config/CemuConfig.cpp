@@ -143,6 +143,9 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	downscale_filter = graphic.get("DownscaleFilter", kLinearFilter);
 	fullscreen_scaling = graphic.get("FullscreenScaling", kKeepAspectRatio);
 	async_compile = graphic.get("AsyncCompile", async_compile);
+	vk_spirv_optimizer = graphic.get("vkSpirvOptimizer", vk_spirv_optimizer);
+	turnip_render_mode = graphic.get("turnipRenderMode", turnip_render_mode);
+	vk_submit_batch = graphic.get("vkSubmitBatch", vk_submit_batch);
 	vk_accurate_barriers = graphic.get("vkAccurateBarriers", true); // this used to be "VulkanAccurateBarriers" but because we changed the default to true in 1.27.1 the option name had to be changed
 #if ENABLE_METAL
 	force_mesh_shaders = graphic.get("ForceMeshShaders", false);
@@ -381,6 +384,9 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("DownscaleFilter", downscale_filter);
 	graphic.set("FullscreenScaling", fullscreen_scaling);
 	graphic.set("AsyncCompile", async_compile.GetValue());
+	graphic.set("vkSpirvOptimizer", vk_spirv_optimizer.GetValue());
+	graphic.set("turnipRenderMode", turnip_render_mode.GetValue());
+	graphic.set("vkSubmitBatch", vk_submit_batch.GetValue());
 	graphic.set("vkAccurateBarriers", vk_accurate_barriers);
 
 	auto overlay_node = graphic.set("Overlay");

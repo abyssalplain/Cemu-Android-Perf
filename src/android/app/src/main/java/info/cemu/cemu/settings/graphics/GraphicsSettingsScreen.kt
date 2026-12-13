@@ -37,15 +37,44 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             initialCheckedState = NativeSettings::getAsyncShaderCompile,
             onCheckedChanged = NativeSettings::setAsyncShaderCompile,
         )
+        Toggle(
+            label = tr("Optimize shaders before the driver"),
+            description = tr("Runs an extra optimization pass on every new shader. Turning it off makes new shaders compile faster on the CPU, which can reduce stutter on phones. The graphics driver still optimizes the shader. Applies to shaders compiled from now on; clear the shader cache to compare.\nVulkan only"),
+            initialCheckedState = NativeSettings::getSpirvOptimizer,
+            onCheckedChanged = NativeSettings::setSpirvOptimizer,
+        )
+        SingleSelection(
+            label = tr("Turnip render mode"),
+            initialChoice = NativeSettings::getTurnipRenderMode,
+            onChoiceChanged = NativeSettings::setTurnipRenderMode,
+            choiceToString = { turnipRenderModeToString(it) },
+            choices = listOf(
+                NativeSettings.TurnipRenderMode.AUTO,
+                NativeSettings.TurnipRenderMode.SYSMEM,
+                NativeSettings.TurnipRenderMode.GMEM
+            ),
+        )
+        SingleSelection(
+            label = tr("GPU work batch size"),
+            initialChoice = NativeSettings::getSubmitBatch,
+            onChoiceChanged = NativeSettings::setSubmitBatch,
+            choiceToString = { submitBatchToString(it) },
+            choices = listOf(300, 150, 75, 25),
+        )
         SingleSelection(
             label = tr("VSync"),
-            initialChoice = NativeSettings::getVsyncMode,
+            initialChoice = {
+                when (val mode = NativeSettings.getVsyncMode()) {
+                    NativeSettings.VSyncMode.OFF -> NativeSettings.VSyncMode.TRIPLE_BUFFERING
+                    else -> mode
+                }
+            },
             onChoiceChanged = NativeSettings::setVsyncMode,
             choiceToString = { vsyncModeToString(it) },
             choices = listOf(
-                NativeSettings.VSyncMode.OFF,
+                NativeSettings.VSyncMode.TRIPLE_BUFFERING,
                 NativeSettings.VSyncMode.DOUBLE_BUFFERING,
-                NativeSettings.VSyncMode.TRIPLE_BUFFERING
+                NativeSettings.VSyncMode.MATCH_EMULATED_DISPLAY
             ),
         )
         Toggle(
@@ -81,6 +110,21 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
     }
 }
 
+private fun submitBatchToString(groups: Int) = when (groups) {
+    300 -> tr("300 draw groups (upstream Cemu)")
+    150 -> tr("150 draw groups")
+    75 -> tr("75 draw groups (recommended)")
+    25 -> tr("25 draw groups (GPU starts soonest)")
+    else -> tr("{0} draw groups", groups)
+}
+
+private fun turnipRenderModeToString(mode: Int) = when (mode) {
+    NativeSettings.TurnipRenderMode.AUTO -> tr("Driver decides")
+    NativeSettings.TurnipRenderMode.SYSMEM -> tr("Direct to memory (sysmem)")
+    NativeSettings.TurnipRenderMode.GMEM -> tr("Tile memory (gmem)")
+    else -> throw IllegalArgumentException("Invalid Turnip render mode: $mode")
+}
+
 private fun scalingFilterToString(scalingFilter: Int) = when (scalingFilter) {
     NativeSettings.ScalingFilter.BILINEAR_FILTER -> tr("Bilinear")
     NativeSettings.ScalingFilter.BICUBIC_FILTER -> tr("Bicubic")
@@ -90,9 +134,9 @@ private fun scalingFilterToString(scalingFilter: Int) = when (scalingFilter) {
 }
 
 private fun vsyncModeToString(vsyncMode: Int) = when (vsyncMode) {
-    NativeSettings.VSyncMode.OFF -> tr("Off")
+    NativeSettings.VSyncMode.OFF, NativeSettings.VSyncMode.TRIPLE_BUFFERING -> tr("Off / Triple buffering (default)")
     NativeSettings.VSyncMode.DOUBLE_BUFFERING -> tr("Double buffering")
-    NativeSettings.VSyncMode.TRIPLE_BUFFERING -> tr("Triple buffering")
+    NativeSettings.VSyncMode.MATCH_EMULATED_DISPLAY -> tr("Match emulated display")
     else -> throw IllegalArgumentException("Invalid vsync mode: $vsyncMode")
 }
 

@@ -131,6 +131,22 @@ typedef struct
 		// per frame
 		LattePerfStatCounter numDrawBarriersPerFrame;
 		LattePerfStatCounter numBeginRenderpassPerFrame;
+		LattePerfStatCounter numSkippedDrawsPerFrame; // pipeline not ready, drawcall skipped (async compile)
+		LattePerfStatCounter numLinkedPipelineDrawsPerFrame; // drawn with a fast-linked pipeline while the optimized one compiles
+		LattePerfStatCounter numSyncPipelineCompilesPerFrame; // render thread had to wait for a pipeline compile
+		LattePerfStatTimer gpuTime_syncPipelineCompile; // time the render thread spent on those
+		LattePerfStatTimer gpuTime_swapTotal; // whole SwapBuffers call (not part of gpuTime_frameTime)
+
+		// extra measurements, only taken while the debug overlay is shown
+		bool profileStages; // performanceMonitor is zero-initialized (no default here, the struct is a C-style typedef)
+		LattePerfStatTimer gpuTime_gpuWait; // render thread blocked until the GPU finished a command buffer (free command buffer, readbacks, queries)
+		uint32 drawsPrevious; // draws in the previous frame
+		uint32 drawCounterAtFrameStart;
+		// GPU busy time from timestamps written at the start and end of every command buffer
+		uint64 gpuBusyNsCurrent;
+		uint64 gpuBusyNsPrevious;
+		uint32 gpuBusyCmdBuffersCurrent;
+		uint32 gpuBusyCmdBuffersPrevious;
 	}vk;
 
 	// calculated stats (per frame)
@@ -141,6 +157,28 @@ typedef struct
 }performanceMonitor_t;
 
 extern performanceMonitor_t performanceMonitor;
+
+// measures a timer only while the debug overlay is on
+class LatteStageTimer
+{
+public:
+	explicit LatteStageTimer(LattePerfStatTimer& timer) : m_timer(performanceMonitor.vk.profileStages ? &timer : nullptr)
+	{
+		if (m_timer)
+			m_timer->beginMeasuring();
+	}
+	~LatteStageTimer() { stop(); }
+	void stop()
+	{
+		if (m_timer)
+			m_timer->endMeasuring();
+		m_timer = nullptr;
+	}
+	LatteStageTimer(const LatteStageTimer&) = delete;
+	LatteStageTimer& operator=(const LatteStageTimer&) = delete;
+private:
+	LattePerfStatTimer* m_timer;
+};
 
 void LattePerformanceMonitor_frameEnd();
 void LattePerformanceMonitor_frameBegin();

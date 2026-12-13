@@ -68,6 +68,15 @@ void SwapchainInfoVk::Create()
 
 	VkSwapchainCreateInfoKHR create_info = CreateSwapchainCreateInfo(m_surface, details, m_surfaceFormat, image_count, m_actualExtent);
 	create_info.oldSwapchain = nullptr;
+	if (create_info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR)
+	{
+		// mailbox only avoids blocking if there is a spare image besides the one on screen and the one queued.
+		// one image above the surface minimum keeps vkAcquireNextImageKHR from waiting on the display
+		uint32 mailboxCount = std::max(3u, details.capabilities.minImageCount + 1);
+		if (details.capabilities.maxImageCount > 0)
+			mailboxCount = std::min(mailboxCount, details.capabilities.maxImageCount);
+		create_info.minImageCount = std::max(create_info.minImageCount, mailboxCount);
+	}
 	create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
 	VkResult result = vkCreateSwapchainKHR(m_logicalDevice, &create_info, nullptr, &m_swapchain);
@@ -382,21 +391,45 @@ VkExtent2D SwapchainInfoVk::ChooseSwapExtent(const VkSurfaceCapabilitiesKHR& cap
 
 VkPresentModeKHR SwapchainInfoVk::ChoosePresentMode(const std::vector<VkPresentModeKHR>& modes)
 {
+	m_availablePresentModes = 0;
+	for (auto mode : modes)
+	{
+		if ((uint32)mode < 32)
+			m_availablePresentModes |= (1u << (uint32)mode);
+	}
+	m_presentModeFallback = false;
+	m_presentMode = ChoosePresentModeForVSync(modes);
+	cemuLog_log(LogType::Force, "Vulkan: present mode {} for VSync setting {}{} (offered modes mask 0x{:x})", (uint32)m_presentMode, (uint32)GetConfig().vsync.GetValue(), m_presentModeFallback ? ", fallback" : "", m_availablePresentModes);
+	return m_presentMode;
+}
+
+VkPresentModeKHR SwapchainInfoVk::ChoosePresentModeForVSync(const std::vector<VkPresentModeKHR>& modes)
+{
+	auto isOffered = [&](VkPresentModeKHR mode) { return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend(); };
 	m_maxQueued = 0;
 	const auto vsyncState = (VSync)GetConfig().vsync.GetValue();
 	if (vsyncState == VSync::MAILBOX)
 	{
-		if (std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.cend())
+		if (isOffered(VK_PRESENT_MODE_MAILBOX_KHR))
 			return VK_PRESENT_MODE_MAILBOX_KHR;
 
 		cemuLog_log(LogType::Force, "Vulkan: Can't find mailbox present mode");
+		m_presentModeFallback = true;
 	}
 	else if (vsyncState == VSync::Immediate)
 	{
-		if (std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.cend())
+		if (isOffered(VK_PRESENT_MODE_IMMEDIATE_KHR))
 			return VK_PRESENT_MODE_IMMEDIATE_KHR;
 
 		cemuLog_log(LogType::Force, "Vulkan: Can't find immediate present mode");
+		m_presentModeFallback = true;
+		// Android never offers immediate. Mailbox is the closest thing to "VSync off": the GPU never waits for the
+		// display and the newest finished frame is shown. FIFO would quantize the frame rate to refresh/N instead
+		if (isOffered(VK_PRESENT_MODE_MAILBOX_KHR))
+		{
+			cemuLog_log(LogType::Force, "Vulkan: Using mailbox present mode instead");
+			return VK_PRESENT_MODE_MAILBOX_KHR;
+		}
 	}
 	else if (vsyncState == VSync::SYNC_AND_LIMIT)
 	{

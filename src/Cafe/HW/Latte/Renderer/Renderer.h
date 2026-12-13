@@ -25,6 +25,8 @@ enum class GfxVendor
 	Nvidia,
 	Apple,
 	Mesa,
+	Qualcomm, // Adreno with Qualcomm's own driver
+	Turnip, // Adreno with Mesa's open source Turnip driver (custom driver on Android)
 
 	MAX
 };

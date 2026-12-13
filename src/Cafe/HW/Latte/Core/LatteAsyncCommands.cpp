@@ -65,6 +65,7 @@ void LatteAsyncCommands_queueForceTextureReadback(MPTR physAddr, MPTR mipAddr, u
 	swl_gpuAsyncCommands.LockWrite();
 	LatteAsyncCommandQueue.push(asyncCommand);
 	swl_gpuAsyncCommands.UnlockWrite();
+	LatteCP_WakeForNewWork();
 }
 
 void LatteAsyncCommands_queueDeleteShader(uint64 shaderBaseHash, uint64 shaderAuxHash, LatteConst::ShaderType shaderType)
@@ -80,6 +81,7 @@ void LatteAsyncCommands_queueDeleteShader(uint64 shaderBaseHash, uint64 shaderAu
 	swl_gpuAsyncCommands.LockWrite();
 	LatteAsyncCommandQueue.push(asyncCommand);
 	swl_gpuAsyncCommands.UnlockWrite();
+	LatteCP_WakeForNewWork();
 }
 
 void LatteAsyncCommands_waitUntilAllProcessed()

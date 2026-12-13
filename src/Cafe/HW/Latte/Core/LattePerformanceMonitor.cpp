@@ -1,4 +1,6 @@
+#include "config/CemuConfig.h"
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
+#include "Cafe/HW/Latte/Core/Latte.h"
 #include "Cafe/HW/Latte/Core/LatteOverlay.h"
 #include "WindowSystem.h"
 
@@ -19,6 +21,16 @@ void LattePerformanceMonitor_frameEnd()
 	performanceMonitor.gpuTime_dcStageMRT.frameFinished();
 	performanceMonitor.gpuTime_dcStageDrawcallAPI.frameFinished();
 	performanceMonitor.gpuTime_waitForAsync.frameFinished();
+	performanceMonitor.vk.gpuTime_syncPipelineCompile.frameFinished();
+	performanceMonitor.vk.gpuTime_swapTotal.frameFinished();
+	performanceMonitor.vk.gpuTime_gpuWait.frameFinished();
+	performanceMonitor.vk.drawsPrevious = LatteGPUState.drawCallCounter - performanceMonitor.vk.drawCounterAtFrameStart;
+	performanceMonitor.vk.drawCounterAtFrameStart = LatteGPUState.drawCallCounter;
+	performanceMonitor.vk.gpuBusyNsPrevious = performanceMonitor.vk.gpuBusyNsCurrent;
+	performanceMonitor.vk.gpuBusyNsCurrent = 0;
+	performanceMonitor.vk.gpuBusyCmdBuffersPrevious = performanceMonitor.vk.gpuBusyCmdBuffersCurrent;
+	performanceMonitor.vk.gpuBusyCmdBuffersCurrent = 0;
+	performanceMonitor.vk.profileStages = GetConfig().overlay.debug;
 
 	uint32 elapsedTime = GetTickCount() - performanceMonitor.cycle[performanceMonitor.cycleIndex].lastUpdate;
 	if (elapsedTime >= 1000)
@@ -120,4 +132,7 @@ void LattePerformanceMonitor_frameBegin()
 {
 	performanceMonitor.vk.numDrawBarriersPerFrame.reset();
 	performanceMonitor.vk.numBeginRenderpassPerFrame.reset();
+	performanceMonitor.vk.numSkippedDrawsPerFrame.reset();
+	performanceMonitor.vk.numLinkedPipelineDrawsPerFrame.reset();
+	performanceMonitor.vk.numSyncPipelineCompilesPerFrame.reset();
 }

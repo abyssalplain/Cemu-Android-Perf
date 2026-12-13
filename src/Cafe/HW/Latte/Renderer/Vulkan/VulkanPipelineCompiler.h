@@ -30,6 +30,13 @@ private:
 	void InitDepthStencilState();
 	void InitDynamicState(PipelineInfo* pipelineInfo, bool usesBlendConstants, bool usesDepthBias);
 
+	/* pipeline libraries (VK_EXT_graphics_pipeline_library) */
+
+	void InitPipelineLibraries(VulkanRenderer* vkRenderer, PipelineInfo* pipelineInfo);
+	uint64 CalcLibraryKey(uint8 libType, PipelineInfo* pipelineInfo);
+	VkPipeline BuildLibrary(uint8 libType);
+	bool HasDynamicState(VkDynamicState state) const;
+
 public:
 	PipelineCompiler();
 	~PipelineCompiler();
@@ -49,6 +56,8 @@ public:
 	static void CompileThreadPool_Start();
 	static void CompileThreadPool_Stop();
 	static void CompileThreadPool_QueueCompilation(PipelineCompiler* v);
+	// call when a drawcall had to be skipped because this pipeline is still compiling. Moves it to the front of the queue
+	static void CompileThreadPool_MarkNeeded(VKRObjectPipeline* pipelineObj);
 
 	VkPipelineLayout m_pipelineLayout;
 	VKRObjectRenderPass* m_renderPassObj{};
@@ -90,5 +99,9 @@ public:
 
 	// returns true if the shader was compiled (even if errors occurred)
 	bool Compile(bool forceCompile, bool isRenderThread, bool showInOverlay);
+
+	// compile thread only: build the stage libraries of this pipeline that don't exist yet, then link them
+	// does nothing if pipeline libraries are not used for this pipeline or if a pipeline is already available
+	void BuildLibrariesAndLink();
 
 };

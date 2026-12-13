@@ -2,6 +2,7 @@
 #include "Cafe/OS/libs/TCL/TCL.h"
 
 #include "HW/Latte/Core/LattePM4.h"
+#include "Cafe/HW/Latte/Core/Latte.h"
 
 namespace TCL
 {
@@ -110,6 +111,7 @@ namespace TCL
 		}
 
 		tclRingBufferA_writeIndex.store(writeIndex, std::memory_order::release);
+		LatteCP_WakeForNewWork(); // the command processor may be sleeping while it waits for commands
 	}
 
 	#define EVENT_TYPE_TS		5

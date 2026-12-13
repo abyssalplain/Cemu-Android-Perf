@@ -150,10 +150,13 @@ void LatteStreamout_FinishDrawcall(bool useDirectMemoryMode);
 
 void LatteTiming_Init();
 void LatteTiming_HandleTimedVsync();
+bool LatteTiming_IsUsingHostDrivenVSync();
 
 // command processor
 
 void LatteCP_ProcessRingbuffer();
+// wakes the command processor if it is sleeping while waiting for work. Call after publishing new command data or async commands
+void LatteCP_WakeForNewWork();
 
 // buffer cache
 
