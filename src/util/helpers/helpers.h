@@ -229,9 +229,26 @@ void SetThreadName(const char* name);
 // niceValue uses Linux semantics: 0 is normal, higher values mean lower priority (max 19)
 // only implemented on Linux and Android, where the nice value applies per thread. Does nothing on other platforms
 void SetCurrentThreadBackgroundPriority(int niceValue);
-// phones: keep the render thread on the fastest CPU core(s) and background work off them. Linux/Android only
-bool PinCurrentThreadToFastestCores();
-void KeepCurrentThreadOffFastestCores();
+// phones (Linux/Android only; does nothing elsewhere or when all cores are equal). See GetCpuCorePlacement in helpers.cpp:
+// the render thread gets one of the fastest cores to itself, the game's main thread the other fast cores, and every
+// other thread anything but the render thread's core
+bool PinCurrentThreadToFastestCores(); // render thread
+void PinCurrentThreadToGameCores(const char* threadDescription); // game main thread
+void KeepCurrentThreadOffFastestCores(); // every other busy thread
+// lets the calling thread run on every core again. A new thread inherits the core mask of the thread that started it,
+// so threads started from the pinned render thread call this (or KeepCurrentThreadOffFastestCores) first
+void AllowCurrentThreadOnAllCores();
+// for the debug overlay: the core the calling thread runs on right now (-1 if unknown), and the cores chosen for the
+// render thread and the game main thread as text such as "7" or "3-6" ("any" when nothing is pinned)
+sint32 GetCurrentCpuCore();
+// for pinned threads (render thread, game main thread): if the system reset the thread's core mask, pin it again.
+// Cheap (one system call); returns true if it had to re-pin
+bool RecheckCurrentThreadPinning();
+uint32 GetRepinCount(); // how often any thread had to be re-pinned
+uint64 GetCurrentThreadAllowedCoreMask(); // cores the calling thread may run on right now, bit n = core n
+std::string CoreMaskText(uint64 mask); // e.g. "3-6"
+std::string GetRenderCoresText();
+std::string GetGameCoresText();
 
 inline uint64 MakeU64(uint32 high, uint32 low)
 {

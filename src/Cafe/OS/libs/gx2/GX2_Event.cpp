@@ -1,4 +1,6 @@
 #include "Cafe/OS/common/OSCommon.h"
+#include "util/helpers/helpers.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "GX2_Command.h"
 #include "GX2_Event.h"
 #include "Cafe/HW/Latte/Core/LattePM4.h"
@@ -200,18 +202,22 @@ namespace GX2
 
 	void GX2WaitForVsync()
 	{
+		performanceMonitor.vk.gameWait_vsync.begin();
 		__OSLockScheduler();
 		g_vsyncThreadQueue.GetPtr()->queueAndWait(coreinit::OSGetCurrentThread());
 		__OSUnlockScheduler();
+		performanceMonitor.vk.gameWait_vsync.end();
 	}
 
 	void GX2WaitForFlip()
 	{
 		if ((sint32)(_swapEndianU32(LatteGPUState.sharedArea->flipRequestCountBE) == _swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE)))
 			return; // dont wait if no flip is requested
+		performanceMonitor.vk.gameWait_flip.begin();
 		__OSLockScheduler();
 		g_flipThreadQueue.GetPtr()->queueAndWait(coreinit::OSGetCurrentThread());
 		__OSUnlockScheduler();
+		performanceMonitor.vk.gameWait_flip.end();
 	}
 
 	bool GX2DrawDone()
@@ -231,7 +237,13 @@ namespace GX2
 		GX2Command_Flush(0x100, true);
 
 		uint64 ts = GX2GetLastSubmittedTimeStamp();
-		return GX2WaitTimeStamp(ts);
+		RecheckCurrentThreadPinning();
+		performanceMonitor.vk.gameThreadCpu.store(GetCurrentCpuCore(), std::memory_order_relaxed);
+		performanceMonitor.vk.gameThreadAllowedCores.store(GetCurrentThreadAllowedCoreMask(), std::memory_order_relaxed);
+		performanceMonitor.vk.gameWait_drawDone.begin();
+		const bool result = GX2WaitTimeStamp(ts);
+		performanceMonitor.vk.gameWait_drawDone.end();
+		return result;
 	}
 
 	void GX2Init_event()

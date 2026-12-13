@@ -1631,7 +1631,8 @@ void VulkanRenderer::draw_endSequence()
 		LatteRenderTarget_trackUpdates();
 	bool hasReadback = LatteTextureReadback_Update();
 	m_recordedDrawcalls++;
-	if (m_recordedDrawcalls >= m_submitThreshold || hasReadback)
+	if (m_recordedDrawcalls >= m_submitThreshold || hasReadback ||
+		(m_submitWhenGpuRunsOut && m_recordedDrawcalls >= kAutoSubmitMinDrawcalls && IsGpuRunningOutOfWork()))
 	{
 		SubmitCommandBuffer();
 	}

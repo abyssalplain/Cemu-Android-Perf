@@ -24,6 +24,12 @@ void LattePerformanceMonitor_frameEnd()
 	performanceMonitor.vk.gpuTime_syncPipelineCompile.frameFinished();
 	performanceMonitor.vk.gpuTime_swapTotal.frameFinished();
 	performanceMonitor.vk.gpuTime_gpuWait.frameFinished();
+	performanceMonitor.vk.gameWait_drawDone.frameFinished();
+	performanceMonitor.vk.gameWait_flip.frameFinished();
+	performanceMonitor.vk.gameWait_ringFull.frameFinished();
+	performanceMonitor.vk.gameWait_vsync.frameFinished();
+	performanceMonitor.vk.syncReadbacks.frameFinished();
+	performanceMonitor.vk.syncQueries.frameFinished();
 	performanceMonitor.vk.drawsPrevious = LatteGPUState.drawCallCounter - performanceMonitor.vk.drawCounterAtFrameStart;
 	performanceMonitor.vk.drawCounterAtFrameStart = LatteGPUState.drawCallCounter;
 	performanceMonitor.vk.gpuBusyNsPrevious = performanceMonitor.vk.gpuBusyNsCurrent;

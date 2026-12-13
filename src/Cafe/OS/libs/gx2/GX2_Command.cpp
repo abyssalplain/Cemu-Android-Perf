@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/Core/Latte.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "Cafe/HW/Latte/Core/LatteDraw.h"
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Latte/Core/LattePM4.h"
@@ -206,7 +207,9 @@ namespace GX2
 					break;
 				}
 			}
+			performanceMonitor.vk.gameWait_ringFull.begin();
 			GX2Command_WaitForNextBufferRetired();
+			performanceMonitor.vk.gameWait_ringFull.end();
 		}
 		cemu_assert_debug(bufferPtr);
 		bufferSizeInU32s = std::min<uint32>(numU32s, 0x20000); // size cap

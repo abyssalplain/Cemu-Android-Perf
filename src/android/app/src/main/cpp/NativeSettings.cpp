@@ -240,7 +240,31 @@ Java_info_cemu_cemu_nativeinterface_NativeSettings_getSubmitBatch([[maybe_unused
 extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
 Java_info_cemu_cemu_nativeinterface_NativeSettings_setSubmitBatch([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jint draws)
 {
-	GetConfig().vk_submit_batch = std::clamp<sint32>(draws, 10, 1000);
+	GetConfig().vk_submit_batch = draws == 0 ? 0 : std::clamp<sint32>(draws, 10, 1000);
+}
+
+extern "C" [[maybe_unused]] JNIEXPORT jboolean JNICALL
+Java_info_cemu_cemu_nativeinterface_NativeSettings_getFramebufferCompression([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
+{
+	return GetConfig().vk_framebuffer_compression;
+}
+
+extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
+Java_info_cemu_cemu_nativeinterface_NativeSettings_setFramebufferCompression([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jboolean enabled)
+{
+	GetConfig().vk_framebuffer_compression = enabled;
+}
+
+extern "C" [[maybe_unused]] JNIEXPORT jboolean JNICALL
+Java_info_cemu_cemu_nativeinterface_NativeSettings_getSkipQuerySync([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
+{
+	return GetConfig().vk_drawdone_skip_query_sync;
+}
+
+extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
+Java_info_cemu_cemu_nativeinterface_NativeSettings_setSkipQuerySync([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jboolean enabled)
+{
+	GetConfig().vk_drawdone_skip_query_sync = enabled;
 }
 
 extern "C" [[maybe_unused]] JNIEXPORT jint JNICALL

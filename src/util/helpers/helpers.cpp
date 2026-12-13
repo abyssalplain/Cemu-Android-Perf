@@ -133,83 +133,263 @@ void SetCurrentThreadBackgroundPriority(int niceValue)
 }
 
 #if BOOST_OS_LINUX
-// phones have CPU clusters of different speeds. The fastest cluster is the one with the highest maximum clock
-static const std::vector<int>& GetFastestCpuCores()
+// Where Cemu's busy threads go on phones, whose CPU cores come in clusters of different speeds. Worked out once from
+// each core's maximum clock, so it adapts to any layout:
+//  - render thread: one core of the fastest cluster (it sets the frame rate and should never share its core)
+//  - game main thread (works about as long per frame as the render thread): the other fast cores, i.e. every core except
+//    the render core and the slowest cluster. If that leaves fewer than two cores, every core except the render core
+//  - everything else: every core except the render core
+// Examples: 1+4+3 (Snapdragon 8 Gen 2): render 1 prime core, game the 4 mid cores. 4+4 big.LITTLE: render 1 big core,
+// game the other 3 big cores. 2+6 (8 Elite, or a midrange 2 big + 6 little): render 1 core, game anywhere else.
+// All cores equal: nothing is pinned
+struct CpuCorePlacement
 {
-	static std::vector<int> s_fastest = []() {
-		std::vector<int> fastest;
-		long coreCount = sysconf(_SC_NPROCESSORS_CONF);
-		uint64 bestFreq = 0;
+	std::vector<int> renderCores; // empty: don't pin anything
+	std::vector<int> gameCores;
+};
+
+static const CpuCorePlacement& GetCpuCorePlacement()
+{
+	static CpuCorePlacement s_placement = []() {
+		CpuCorePlacement placement;
 		std::vector<std::pair<int, uint64>> freqs;
+		long coreCount = sysconf(_SC_NPROCESSORS_CONF);
 		for (int cpu = 0; cpu < coreCount && cpu < CPU_SETSIZE; cpu++)
 		{
 			std::ifstream f(fmt::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpu));
 			uint64 freq = 0;
-			if (f >> freq)
-			{
-				freqs.emplace_back(cpu, freq);
-				bestFreq = std::max(bestFreq, freq);
-			}
+			if (!(f >> freq))
+				return placement; // can't tell the cores apart
+			freqs.emplace_back(cpu, freq);
 		}
-		// only meaningful if the cores actually differ, otherwise pinning would just restrict the scheduler
-		if (bestFreq != 0 && freqs.size() == (size_t)coreCount)
+		if (freqs.size() < 2)
+			return placement;
+		uint64 lowest = UINT64_MAX, highest = 0;
+		for (auto& [cpu, freq] : freqs)
 		{
-			for (auto& [cpu, freq] : freqs)
-				if (freq == bestFreq)
-					fastest.emplace_back(cpu);
-			if (fastest.size() == freqs.size())
-				fastest.clear();
+			lowest = std::min(lowest, freq);
+			highest = std::max(highest, freq);
 		}
-		return fastest;
+		if (lowest == highest)
+			return placement; // all cores equal, pinning would only restrict the scheduler
+		// the render thread takes one fastest core: the highest-numbered, as phones number their fastest cores last
+		int renderCore = -1;
+		for (auto& [cpu, freq] : freqs)
+			if (freq == highest)
+				renderCore = cpu;
+		placement.renderCores.emplace_back(renderCore);
+		for (auto& [cpu, freq] : freqs)
+			if (cpu != renderCore && freq != lowest)
+				placement.gameCores.emplace_back(cpu);
+		if (placement.gameCores.size() < 2)
+		{
+			placement.gameCores.clear();
+			for (auto& [cpu, freq] : freqs)
+				if (cpu != renderCore)
+					placement.gameCores.emplace_back(cpu);
+		}
+		return placement;
 	}();
-	return s_fastest;
+	return s_placement;
 }
 
+// Android moves an app between CPU groups (cpusets) when its focus changes, e.g. while a system panel is open, and the
+// kernel then resets each thread's core mask to the whole group. Pinned threads remember their cores here and check them
+// again regularly (RecheckCurrentThreadPinning)
+static thread_local const std::vector<int>* t_pinnedCores = nullptr;
+static std::atomic<uint32> s_repinCount{ 0 };
+
+static cpu_set_t MakeCpuSet(const std::vector<int>& cores)
+{
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	for (int cpu : cores)
+		CPU_SET(cpu, &set);
+	return set;
+}
+
+static bool SetCurrentThreadCores(const std::vector<int>& cores, const char* threadDescription)
+{
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	std::string list;
+	for (int cpu : cores)
+	{
+		CPU_SET(cpu, &set);
+		list.append(list.empty() ? "" : ",").append(std::to_string(cpu));
+	}
+	if (sched_setaffinity(0, sizeof(set), &set) != 0)
+	{
+		cemuLog_log(LogType::Force, "Failed to pin {} to cores {} (errno {})", threadDescription ? threadDescription : "thread", list, errno);
+		return false;
+	}
+	if (threadDescription)
+		cemuLog_log(LogType::Force, "{} pinned to core(s): {}", threadDescription, list);
+	return true;
+}
 #endif
 
 bool PinCurrentThreadToFastestCores()
 {
 #if BOOST_OS_LINUX
-	const auto& fastest = GetFastestCpuCores();
-	if (fastest.empty())
-	{
+	const auto& placement = GetCpuCorePlacement();
+	if (placement.renderCores.empty())
 		return false;
-	}
-	cpu_set_t set;
-	CPU_ZERO(&set);
-	std::string cores;
-	for (int cpu : fastest)
-	{
-		CPU_SET(cpu, &set);
-		cores.append(cores.empty() ? "" : ",").append(std::to_string(cpu));
-	}
-	if (sched_setaffinity(0, sizeof(set), &set) != 0)
-	{
-		cemuLog_log(LogType::Force, "Failed to pin thread to cores {} (errno {})", cores, errno);
+	if (!SetCurrentThreadCores(placement.renderCores, "Render thread"))
 		return false;
-	}
-	cemuLog_log(LogType::Force, "Render thread pinned to fastest core(s): {}", cores);
+	t_pinnedCores = &placement.renderCores;
 	return true;
 #else
 	return false;
 #endif
 }
 
-void KeepCurrentThreadOffFastestCores()
+void PinCurrentThreadToGameCores(const char* threadDescription)
 {
 #if BOOST_OS_LINUX
-	const auto& fastest = GetFastestCpuCores();
-	if (fastest.empty())
+	const auto& placement = GetCpuCorePlacement();
+	if (placement.renderCores.empty())
 		return;
+	if (SetCurrentThreadCores(placement.gameCores, threadDescription))
+		t_pinnedCores = &placement.gameCores;
+	else
+		KeepCurrentThreadOffFastestCores();
+#endif
+}
+
+#if BOOST_OS_LINUX
+static std::string CoreListText(const std::vector<int>& cores)
+{
+	if (cores.empty())
+		return "any";
+	std::string text;
+	for (size_t i = 0; i < cores.size();)
+	{
+		size_t j = i;
+		while (j + 1 < cores.size() && cores[j + 1] == cores[j] + 1)
+			j++;
+		text.append(text.empty() ? "" : ",").append(std::to_string(cores[i]));
+		if (j > i)
+			text.append("-").append(std::to_string(cores[j]));
+		i = j + 1;
+	}
+	return text;
+}
+#endif
+
+bool RecheckCurrentThreadPinning()
+{
+#if BOOST_OS_LINUX
+	if (!t_pinnedCores)
+		return false;
+	cpu_set_t current;
+	CPU_ZERO(&current);
+	if (sched_getaffinity(0, sizeof(current), &current) != 0)
+		return false;
+	cpu_set_t wanted = MakeCpuSet(*t_pinnedCores);
+	if (CPU_EQUAL(&current, &wanted))
+		return false;
+	if (sched_setaffinity(0, sizeof(wanted), &wanted) != 0)
+		return false; // not allowed in the app's current CPU group; try again next time
+	if (s_repinCount.fetch_add(1) < 5)
+		cemuLog_log(LogType::Force, "Core pinning was reset by the system, pinned again to cores {}", CoreListText(*t_pinnedCores));
+	return true;
+#else
+	return false;
+#endif
+}
+
+uint32 GetRepinCount()
+{
+#if BOOST_OS_LINUX
+	return s_repinCount.load(std::memory_order_relaxed);
+#else
+	return 0;
+#endif
+}
+
+uint64 GetCurrentThreadAllowedCoreMask()
+{
+#if BOOST_OS_LINUX
+	cpu_set_t current;
+	CPU_ZERO(&current);
+	if (sched_getaffinity(0, sizeof(current), &current) != 0)
+		return 0;
+	uint64 mask = 0;
+	for (int cpu = 0; cpu < 64 && cpu < CPU_SETSIZE; cpu++)
+		if (CPU_ISSET(cpu, &current))
+			mask |= 1ull << cpu;
+	return mask;
+#else
+	return 0;
+#endif
+}
+
+std::string CoreMaskText(uint64 mask)
+{
+#if BOOST_OS_LINUX
+	std::vector<int> cores;
+	for (int cpu = 0; cpu < 64; cpu++)
+		if (mask & (1ull << cpu))
+			cores.emplace_back(cpu);
+	return CoreListText(cores);
+#else
+	return "any";
+#endif
+}
+
+sint32 GetCurrentCpuCore()
+{
+#if BOOST_OS_LINUX
+	return sched_getcpu();
+#else
+	return -1;
+#endif
+}
+
+std::string GetRenderCoresText()
+{
+#if BOOST_OS_LINUX
+	return CoreListText(GetCpuCorePlacement().renderCores);
+#else
+	return "any";
+#endif
+}
+
+std::string GetGameCoresText()
+{
+#if BOOST_OS_LINUX
+	const auto& placement = GetCpuCorePlacement();
+	return placement.renderCores.empty() ? std::string("any") : CoreListText(placement.gameCores);
+#else
+	return "any";
+#endif
+}
+
+void AllowCurrentThreadOnAllCores()
+{
+#if BOOST_OS_LINUX
 	long coreCount = sysconf(_SC_NPROCESSORS_CONF);
 	cpu_set_t set;
 	CPU_ZERO(&set);
 	for (int cpu = 0; cpu < coreCount && cpu < CPU_SETSIZE; cpu++)
-	{
-		if (std::find(fastest.begin(), fastest.end(), cpu) == fastest.end())
-			CPU_SET(cpu, &set);
-	}
+		CPU_SET(cpu, &set);
 	sched_setaffinity(0, sizeof(set), &set);
+#endif
+}
+
+void KeepCurrentThreadOffFastestCores()
+{
+#if BOOST_OS_LINUX
+	const auto& placement = GetCpuCorePlacement();
+	if (placement.renderCores.empty())
+		return;
+	long coreCount = sysconf(_SC_NPROCESSORS_CONF);
+	std::vector<int> others;
+	for (int cpu = 0; cpu < coreCount && cpu < CPU_SETSIZE; cpu++)
+		if (std::find(placement.renderCores.begin(), placement.renderCores.end(), cpu) == placement.renderCores.end())
+			others.emplace_back(cpu);
+	SetCurrentThreadCores(others, nullptr);
 #endif
 }
 

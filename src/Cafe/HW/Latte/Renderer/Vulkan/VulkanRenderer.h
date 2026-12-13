@@ -733,10 +733,24 @@ private:
 		std::atomic<uint64> finished{ 0 }; // number of command buffers the GPU has finished, in submission order
 		std::atomic<bool> stop{ false };
 	}m_fenceWatcher;
+	// command buffers known finished because the render thread waited on their fence itself (see WaitForNextFinishedCommandBuffer)
+	uint64 m_fenceFinishedDirect{};
+	// number of command buffers known to have finished, in submission order
+	uint64 GetFinishedCommandBufferCount() const
+	{
+		return std::max<uint64>(m_fenceWatcher.finished.load(std::memory_order_acquire), m_fenceFinishedDirect);
+	}
 
 
 	uint32 m_recordedDrawcalls{}; // number of drawcalls recorded into current command buffer
 	uint32 m_submitThreshold{}; // submit current buffer if recordedDrawcalls exceeds this number
+	// automatic batch size (vk_submit_batch 0): the command buffer is submitted once the GPU has at most one command buffer
+	// left to work on, so it never runs dry, and kept open while the GPU is busy. Every submission ends the render pass,
+	// and on tile-based GPUs the next pass has to load its render targets from memory again
+	bool m_submitWhenGpuRunsOut{};
+	static constexpr uint32 kAutoSubmitMinDrawcalls = 25;
+	static constexpr uint32 kAutoSubmitMaxDrawcalls = 300;
+	bool IsGpuRunningOutOfWork() const;
 	bool m_submitOnIdle{}; // submit current buffer if Latte command processor goes into idle state (no more commands or waiting for externally signaled condition)
 
 	// tracking for dynamic offsets

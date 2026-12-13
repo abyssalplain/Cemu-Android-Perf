@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
+#include "util/helpers/helpers.h"
 
 #include "Cafe/HW/Latte/Core/Latte.h"
 #include "Cafe/HW/Latte/Core/LatteDraw.h"
@@ -692,7 +693,8 @@ void LatteRenderTarget_itHLESwapScanBuffer()
 	performanceMonitor.vk.gpuTime_swapTotal.beginMeasuring();
 	g_renderer->SwapBuffers(true, true);
 	performanceMonitor.vk.gpuTime_swapTotal.endMeasuring();
-	LattePerfHint::OnFrameEnd();
+	LattePerfHint::OnFrameEnd(performanceMonitor.vk.gpuBusyNsPrevious);
+	RecheckCurrentThreadPinning(); // the system may have reset the render thread's core
 
 	catchOpenGLError();
 	performanceMonitor.gpuTime_frameTime.beginMeasuring();

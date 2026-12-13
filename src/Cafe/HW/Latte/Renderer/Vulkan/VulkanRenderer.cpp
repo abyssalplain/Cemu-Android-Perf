@@ -2263,7 +2263,8 @@ void VulkanRenderer::gpuTimer_beginCommandBuffer()
 {
 	const uint32 index = m_commandBufferIndex;
 	m_gpuTimer.active[index] = false;
-	if (!performanceMonitor.vk.profileStages)
+	// measured for the debug overlay, and for Android's performance hints when they can use the GPU's time (Android 15+)
+	if (!performanceMonitor.vk.profileStages && !LattePerfHint::WantsGpuTime())
 		return;
 	if (!m_gpuTimer.checked)
 	{
@@ -2384,7 +2385,7 @@ void VulkanRenderer::ProcessFinishedCommandBuffers()
 		// for milliseconds on Turnip). m_countCommandBufferFinished is the number of the command buffer at m_commandBufferSyncIndex
 		VkResult fenceStatus;
 		if (m_fenceWatcher.active)
-			fenceStatus = m_fenceWatcher.finished.load(std::memory_order_acquire) > m_countCommandBufferFinished ? VK_SUCCESS : VK_NOT_READY;
+			fenceStatus = GetFinishedCommandBufferCount() > m_countCommandBufferFinished ? VK_SUCCESS : VK_NOT_READY;
 		else
 			fenceStatus = vkGetFenceStatus(m_logicalDevice, m_cmd_buffer_fences[m_commandBufferSyncIndex]);
 		if (fenceStatus == VK_SUCCESS)
@@ -2418,9 +2419,21 @@ void VulkanRenderer::WaitForNextFinishedCommandBuffer()
 	cemu_assert_debug(m_commandBufferSyncIndex != m_commandBufferIndex);
 	if (m_fenceWatcher.active)
 	{
-		std::unique_lock lock(m_fenceWatcher.mutex);
-		m_fenceWatcher.finishedCv.wait(lock, [&] { return m_fenceWatcher.finished.load(std::memory_order_acquire) > m_countCommandBufferFinished; });
-		lock.unlock();
+		// the render thread is blocked anyway, so it waits on the fence itself: waking straight from the driver instead of
+		// through the watcher thread (on a slower core) saves a thread hand-off on every sync. Waiting on a fence from two
+		// threads is allowed; fences are only reset once the watcher has passed them too (see SubmitCommandBuffer)
+		if (GetFinishedCommandBufferCount() <= m_countCommandBufferFinished)
+		{
+			VkResult result = vkWaitForFences(m_logicalDevice, 1, &m_cmd_buffer_fences[m_commandBufferSyncIndex], VK_TRUE, UINT64_MAX);
+			if (result == VK_SUCCESS)
+				m_fenceFinishedDirect = std::max<uint64>(m_fenceFinishedDirect, m_countCommandBufferFinished + 1);
+			else
+			{
+				cemuLog_log(LogType::Force, "vkWaitForFences: Returned unhandled error {}", (sint32)result);
+				std::unique_lock lock(m_fenceWatcher.mutex);
+				m_fenceWatcher.finishedCv.wait(lock, [&] { return m_fenceWatcher.finished.load(std::memory_order_acquire) > m_countCommandBufferFinished; });
+			}
+		}
 		ProcessFinishedCommandBuffers();
 		return;
 	}
@@ -2502,6 +2515,18 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 
 
 	m_state.currentCommandBuffer = m_commandBuffers[m_commandBufferIndex];
+	if (m_fenceWatcher.active && m_numSubmittedCmdBuffers >= m_cmd_buffer_fences.size())
+	{
+		// this fence last belonged to command buffer (m_numSubmittedCmdBuffers - pool size). The render thread may already
+		// know it finished (it waited on the fence itself), but the watcher could still be waiting on it, so don't reset it
+		// before the watcher has passed it. The watcher is woken by the same fence, so this almost never waits
+		const uint64 previousUser = m_numSubmittedCmdBuffers - m_cmd_buffer_fences.size();
+		if (m_fenceWatcher.finished.load(std::memory_order_acquire) <= previousUser)
+		{
+			std::unique_lock lock(m_fenceWatcher.mutex);
+			m_fenceWatcher.finishedCv.wait(lock, [&] { return m_fenceWatcher.finished.load(std::memory_order_acquire) > previousUser; });
+		}
+	}
 	vkResetFences(m_logicalDevice, 1, &m_cmd_buffer_fences[m_commandBufferIndex]);
 	vkResetCommandBuffer(m_state.currentCommandBuffer, 0);
 
@@ -2526,8 +2551,16 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 	m_recordedDrawcalls = 0;
 	// draws per command buffer before it is handed to the GPU. Smaller batches let the GPU start sooner, so it is further
 	// along when the game asks to sync (texture readbacks, GX2DrawDone). Cemu's default is 300
-	m_submitThreshold = (uint32)std::clamp<sint32>(GetConfig().vk_submit_batch, 10, 1000);
+	const sint32 batch = GetConfig().vk_submit_batch;
+	m_submitWhenGpuRunsOut = batch == 0;
+	m_submitThreshold = m_submitWhenGpuRunsOut ? kAutoSubmitMaxDrawcalls : (uint32)std::clamp<sint32>(batch, 10, 1000);
 	m_submitOnIdle = false;
+}
+
+bool VulkanRenderer::IsGpuRunningOutOfWork() const
+{
+	const uint64 finished = m_fenceWatcher.active ? GetFinishedCommandBufferCount() : m_countCommandBufferFinished;
+	return m_numSubmittedCmdBuffers <= finished + 1;
 }
 
 // submit within next 10 drawcalls
@@ -4352,6 +4385,41 @@ void VulkanRenderer::bufferCache_copyStreamoutToMainBuffer(uint32 srcOffset, uin
 	barrier_sequentializeTransfer();
 }
 
+// current GPU clock from the kernel's GPU driver (Adreno, readable by apps on many devices). Read at most every 250 ms.
+// Returns 0 if it can't be read
+static uint32 ReadGpuClockMhz()
+{
+#if BOOST_OS_LINUX
+	static uint32 s_mhz = 0;
+	static std::chrono::steady_clock::time_point s_lastRead{};
+	static bool s_unavailable = false;
+	if (s_unavailable)
+		return 0;
+	const auto now = std::chrono::steady_clock::now();
+	if (now - s_lastRead < std::chrono::milliseconds(250))
+		return s_mhz;
+	s_lastRead = now;
+	for (const char* path : { "/sys/class/kgsl/kgsl-3d0/gpuclk", "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq" })
+	{
+		if (FILE* file = fopen(path, "r"))
+		{
+			unsigned long long hz = 0;
+			const bool ok = fscanf(file, "%llu", &hz) == 1;
+			fclose(file);
+			if (ok && hz > 0)
+			{
+				s_mhz = (uint32)(hz / 1'000'000);
+				return s_mhz;
+			}
+		}
+	}
+	s_unavailable = true;
+	return 0;
+#else
+	return 0;
+#endif
+}
+
 void VulkanRenderer::AppendOverlayDebugInfo()
 {
 	// render thread timing, kept short and first: on a phone the overlay runs out of screen height
@@ -4369,8 +4437,25 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	// blocked on the GPU (command buffers, readbacks), on readback data, on game fences
 	ImGui::Text("Waits  GPU %.1f  readback %.1f  fence %.1f", tscToMs(pm.vk.gpuTime_gpuWait.getPreviousFrameValue()),
 		tscToMs(pm.gpuTime_waitForAsync.getPreviousFrameValue()), tscToMs(pm.gpuTime_fenceTime.getPreviousFrameValue()));
+	// where the game's main thread waited for the emulated GPU this frame: time (count)
+	auto waitText = [&](const LattePerfWaitStat& stat) { return fmt::format("{:.1f} ({})", tscToMs(stat.getPreviousFrameTime()), stat.getPreviousFrameCount()); };
+	ImGui::Text("Game   drawdone %s  flip %s  ring %s  vsync %s", waitText(pm.vk.gameWait_drawDone).c_str(), waitText(pm.vk.gameWait_flip).c_str(),
+		waitText(pm.vk.gameWait_ringFull).c_str(), waitText(pm.vk.gameWait_vsync).c_str());
+	// what each GX2DrawDone made the render thread wait for
+	ImGui::Text("Sync   readbacks %s  queries %s%s", waitText(pm.vk.syncReadbacks).c_str(), waitText(pm.vk.syncQueries).c_str(),
+		GetConfig().vk_drawdone_skip_query_sync ? " (skipped)" : "");
 	// time the GPU spent executing this frame's command buffers, from GPU timestamps
-	ImGui::Text("GPU    busy %.1fms in %u batches", (double)pm.vk.gpuBusyNsPrevious / 1000000.0, pm.vk.gpuBusyCmdBuffersPrevious);
+	// batch: draw groups per command buffer, or "auto" when submitting as the GPU runs low
+	const std::string batchMode = m_submitWhenGpuRunsOut ? std::string("auto") : fmt::format("{}", std::clamp<sint32>(GetConfig().vk_submit_batch, 10, 1000));
+	ImGui::Text("GPU    busy %.1fms in %u batches (%s)", (double)pm.vk.gpuBusyNsPrevious / 1000000.0, pm.vk.gpuBusyCmdBuffersPrevious, batchMode.c_str());
+	if (const uint32 gpuMhz = ReadGpuClockMhz(); gpuMhz > 0)
+		ImGui::Text("GPU    clock %u MHz", gpuMhz);
+	ImGui::Text("Tex    %u of %u reinterpreted, compression %s (%u fallbacks)", pm.vk.numColorTexturesReinterpreted, pm.vk.numColorTexturesCreated,
+		LatteTextureVk_UseCompressibleRenderTargets() ? "on" : "off", pm.vk.numCompressionFallbacks);
+	// core each thread is running on now, then [cores it may use right now]. Re-pinned: how often the system had reset a
+	// pinned thread's cores and they were set again
+	ImGui::Text("Cores  render cpu%d [%s]  game cpu%d [%s]  re-pinned %u", GetCurrentCpuCore(), CoreMaskText(GetCurrentThreadAllowedCoreMask()).c_str(),
+		pm.vk.gameThreadCpu.load(std::memory_order_relaxed), CoreMaskText(pm.vk.gameThreadAllowedCores.load(std::memory_order_relaxed)).c_str(), GetRepinCount());
 	// skipped: pipeline still compiling. linked: drawn with a fast-linked pipeline while the optimized one compiles
 	ImGui::Text("Draws  %u  skipped %u  linked %u", pm.vk.drawsPrevious, pm.vk.numSkippedDrawsPerFrame.get(), pm.vk.numLinkedPipelineDrawsPerFrame.get());
 	if (IsSwapchainInfoValid(true))

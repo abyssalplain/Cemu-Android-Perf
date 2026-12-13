@@ -21,6 +21,13 @@ namespace LattePerfHint
 	using PFN_updateTarget = int (*)(APerformanceHintSession*, int64_t);
 	using PFN_reportActual = int (*)(APerformanceHintSession*, int64_t);
 	using PFN_closeSession = void (*)(APerformanceHintSession*);
+	// Android 15 (API 35): a frame's duration with its parts, including the GPU's. Lets Android raise the GPU clock when the
+	// GPU's share of the frame is what makes it late, instead of only the CPU clocks
+	struct AWorkDuration;
+	using PFN_workDurationCreate = AWorkDuration* (*)();
+	using PFN_workDurationRelease = void (*)(AWorkDuration*);
+	using PFN_workDurationSetNs = void (*)(AWorkDuration*, int64_t);
+	using PFN_reportActual2 = int (*)(APerformanceHintSession*, AWorkDuration*);
 
 	static struct
 	{
@@ -31,6 +38,14 @@ namespace LattePerfHint
 		PFN_updateTarget updateTarget = nullptr;
 		PFN_reportActual reportActual = nullptr;
 		PFN_closeSession closeSession = nullptr;
+		bool gpuDurations = false;
+		PFN_workDurationCreate workDurationCreate = nullptr;
+		PFN_workDurationRelease workDurationRelease = nullptr;
+		PFN_workDurationSetNs setStart = nullptr;
+		PFN_workDurationSetNs setTotal = nullptr;
+		PFN_workDurationSetNs setCpu = nullptr;
+		PFN_workDurationSetNs setGpu = nullptr;
+		PFN_reportActual2 reportActual2 = nullptr;
 	}s_api;
 
 	// everything below is only touched by the GPU thread, except the atomics read by the overlay
@@ -42,6 +57,8 @@ namespace LattePerfHint
 	static uint32 s_framesUntilThreadCheck = 0;
 	static uint32 s_failedAttempts = 0;
 	static std::atomic_bool s_isActive = false;
+	static AWorkDuration* s_workDuration = nullptr; // reused every frame
+	static bool s_loggedGpuReporting = false;
 
 	static constexpr int64_t kNsPerVsync = 16'683'333; // 59.94Hz
 	static constexpr uint32 kMaxFailedAttempts = 5;
@@ -61,7 +78,19 @@ namespace LattePerfHint
 		s_api.closeSession = (PFN_closeSession)dlsym(lib, "APerformanceHint_closeSession");
 		s_api.available = s_api.getManager && s_api.createSession && s_api.updateTarget && s_api.reportActual && s_api.closeSession;
 		if (!s_api.available)
+		{
 			cemuLog_log(LogType::Force, "Performance hints: not supported on this Android version (needs Android 13+)");
+			return;
+		}
+		s_api.workDurationCreate = (PFN_workDurationCreate)dlsym(lib, "AWorkDuration_create");
+		s_api.workDurationRelease = (PFN_workDurationRelease)dlsym(lib, "AWorkDuration_release");
+		s_api.setStart = (PFN_workDurationSetNs)dlsym(lib, "AWorkDuration_setWorkPeriodStartTimestampNanos");
+		s_api.setTotal = (PFN_workDurationSetNs)dlsym(lib, "AWorkDuration_setActualTotalDurationNanos");
+		s_api.setCpu = (PFN_workDurationSetNs)dlsym(lib, "AWorkDuration_setActualCpuDurationNanos");
+		s_api.setGpu = (PFN_workDurationSetNs)dlsym(lib, "AWorkDuration_setActualGpuDurationNanos");
+		s_api.reportActual2 = (PFN_reportActual2)dlsym(lib, "APerformanceHint_reportActualWorkDuration2");
+		s_api.gpuDurations = s_api.workDurationCreate && s_api.workDurationRelease && s_api.setStart && s_api.setTotal && s_api.setCpu && s_api.setGpu && s_api.reportActual2;
+		cemuLog_log(LogType::Force, "Performance hints: GPU time reporting {}", s_api.gpuDurations ? "available (Android 15+)" : "not available (needs Android 15+), CPU only");
 	}
 
 	static int64_t GetTargetNs()
@@ -123,7 +152,37 @@ namespace LattePerfHint
 		s_gpuThreadId = gettid();
 	}
 
-	void OnFrameEnd()
+	bool WantsGpuTime()
+	{
+		return s_session && s_api.gpuDurations;
+	}
+
+	// reports the frame with the GPU's share. Returns false if it could not, then the caller reports the plain duration
+	static bool ReportWithGpuTime(int64_t frameNs, uint64 gpuNs)
+	{
+		if (!s_api.gpuDurations || gpuNs == 0)
+			return false;
+		if (!s_workDuration)
+			s_workDuration = s_api.workDurationCreate();
+		if (!s_workDuration)
+			return false;
+		const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		s_api.setStart(s_workDuration, std::max<int64_t>(nowNs - frameNs, 1));
+		s_api.setTotal(s_workDuration, frameNs);
+		// the frame-critical threads keep the CPU side busy for the whole frame (one of them is always working or handing off)
+		s_api.setCpu(s_workDuration, frameNs);
+		s_api.setGpu(s_workDuration, (int64_t)gpuNs);
+		if (s_api.reportActual2(s_session, s_workDuration) != 0)
+			return false;
+		if (!s_loggedGpuReporting)
+		{
+			s_loggedGpuReporting = true;
+			cemuLog_log(LogType::Force, "Performance hints: reporting GPU time per frame");
+		}
+		return true;
+	}
+
+	void OnFrameEnd(uint64 gpuNs)
 	{
 		LoadApi();
 		if (!s_api.available || s_failedAttempts >= kMaxFailedAttempts)
@@ -158,13 +217,17 @@ namespace LattePerfHint
 		// skip long gaps (loading screens, pause, app in background). Reporting them would keep clocks boosted for no benefit
 		if (frameNs <= 0 || frameNs > 250'000'000)
 			return;
-		s_api.reportActual(s_session, frameNs);
+		if (!ReportWithGpuTime(frameNs, gpuNs))
+			s_api.reportActual(s_session, frameNs);
 	}
 
 	void Shutdown()
 	{
 		if (s_api.available)
 			CloseSession();
+		if (s_workDuration)
+			s_api.workDurationRelease(s_workDuration);
+		s_workDuration = nullptr;
 		s_gpuThreadId = 0;
 		s_lastFrameEnd = {};
 		s_framesUntilThreadCheck = 0;
@@ -176,8 +239,9 @@ namespace LattePerfHint
 namespace LattePerfHint
 {
 	void RegisterGpuThread() {}
-	void OnFrameEnd() {}
+	void OnFrameEnd(uint64) {}
 	void Shutdown() {}
+	bool WantsGpuTime() { return false; }
 }
 
 #endif

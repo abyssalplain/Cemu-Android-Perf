@@ -37,6 +37,33 @@ private:
 	uint64 timerStart{};
 };
 
+// time and count of one kind of wait, per frame. Written by the waiting thread, read and reset by the render thread at
+// frame end; a sample that straddles the reset may land in either frame
+class LattePerfWaitStat
+{
+public:
+	void begin() { m_start = PPCTimer_getRawTsc(); }
+	void end()
+	{
+		m_sum.fetch_add(PPCTimer_getRawTsc() - m_start, std::memory_order_relaxed);
+		m_count.fetch_add(1, std::memory_order_relaxed);
+	}
+	void frameFinished()
+	{
+		m_sumPrevious = m_sum.exchange(0, std::memory_order_relaxed);
+		m_countPrevious = m_count.exchange(0, std::memory_order_relaxed);
+	}
+	uint64 getPreviousFrameTime() const { return m_sumPrevious; }
+	uint32 getPreviousFrameCount() const { return m_countPrevious; }
+
+private:
+	std::atomic<uint64> m_sum{};
+	std::atomic<uint32> m_count{};
+	uint64 m_sumPrevious{};
+	uint32 m_countPrevious{};
+	uint64 m_start{};
+};
+
 class LattePerfStatCounter
 {
 public:
@@ -136,6 +163,22 @@ typedef struct
 		LattePerfStatCounter numSyncPipelineCompilesPerFrame; // render thread had to wait for a pipeline compile
 		LattePerfStatTimer gpuTime_syncPipelineCompile; // time the render thread spent on those
 		LattePerfStatTimer gpuTime_swapTotal; // whole SwapBuffers call (not part of gpuTime_frameTime)
+		// color textures created since boot, and how many of them were later viewed in a different Vulkan format.
+		// Every color texture is created with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT so such views are possible, which costs
+		// framebuffer compression on Adreno. These counts show how often the flag is actually needed
+		uint32 numColorTexturesCreated;
+		uint32 numColorTexturesReinterpreted;
+		uint32 numCompressionFallbacks; // views of compressible (non-mutable) textures that had to use the texture's own format
+		std::atomic<sint32> gameThreadCpu{ -1 }; // host core the thread calling GX2DrawDone last ran on
+		std::atomic<uint64> gameThreadAllowedCores{ 0 }; // and the cores it was allowed to run on (bit n = core n)
+		// where the game's main thread waits for the emulated GPU (the render thread and, through it, the real GPU)
+		LattePerfWaitStat gameWait_drawDone; // GX2DrawDone: until the render thread reached that point (and finished the sync below)
+		LattePerfWaitStat gameWait_flip; // GX2WaitForFlip / swap throttle: until a requested frame was shown
+		LattePerfWaitStat gameWait_ringFull; // command ring buffer full: until the render thread consumed enough of it
+		LattePerfWaitStat gameWait_vsync; // GX2WaitForVsync
+		// what the render thread does for each GX2DrawDone sync (IT_HLE_SYNC_ASYNC_OPERATIONS)
+		LattePerfWaitStat syncReadbacks; // wait until every started texture readback has reached the CPU
+		LattePerfWaitStat syncQueries; // wait until every occlusion query has a result
 
 		// extra measurements, only taken while the debug overlay is shown
 		bool profileStages; // performanceMonitor is zero-initialized (no default here, the struct is a C-style typedef)
@@ -143,6 +186,7 @@ typedef struct
 		uint32 drawsPrevious; // draws in the previous frame
 		uint32 drawCounterAtFrameStart;
 		// GPU busy time from timestamps written at the start and end of every command buffer
+		// (measured while the overlay is shown, or when Android's performance hints take the GPU's time)
 		uint64 gpuBusyNsCurrent;
 		uint64 gpuBusyNsPrevious;
 		uint32 gpuBusyCmdBuffersCurrent;

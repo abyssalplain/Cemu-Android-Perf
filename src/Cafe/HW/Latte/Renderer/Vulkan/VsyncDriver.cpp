@@ -241,6 +241,8 @@ namespace
 	void VsyncThread()
 	{
 		SetThreadName("VsyncDriver");
+		// started from the render thread (swapchain setup), which is pinned to the fastest core: wake up elsewhere
+		KeepCurrentThreadOffFastestCores();
 		ALooper_prepare(0);
 		AChoreographer* choreographer = AChoreographer_getInstance();
 		if (!choreographer)

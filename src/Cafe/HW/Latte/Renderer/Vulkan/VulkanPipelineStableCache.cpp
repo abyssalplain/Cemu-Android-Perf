@@ -409,6 +409,9 @@ bool VulkanPipelineStableCache::DeserializePipeline(MemStreamReader& memReader, 
 int VulkanPipelineStableCache::CompilerThread()
 {
 	SetThreadName("plCacheCompiler");
+	// started from the render thread, which is pinned to the fastest core: the loading screen should use every core
+	// (the render thread only waits for the cache to load)
+	AllowCurrentThreadOnAllCores();
 	while (m_numCompilationThreads != 0)
 	{
 		std::vector<uint8> pipelineData = m_compilationQueue.pop();
@@ -423,6 +426,8 @@ int VulkanPipelineStableCache::CompilerThread()
 void VulkanPipelineStableCache::WorkerThread()
 {
 	SetThreadName("plCacheWriter");
+	// started from the render thread: don't share its core while new pipelines are being saved
+	KeepCurrentThreadOffFastestCores();
 	while (true)
 	{
 		CachedPipeline* job;

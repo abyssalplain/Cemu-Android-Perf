@@ -33,18 +33,19 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
         }
         Toggle(
             label = tr("Async shader compile"),
-            description = tr("Enables async shader and pipeline compilation. Reduces stutter at the cost of objects not rendering for a short time.\nVulkan only"),
+            description = tr("Compiles new shaders in the background. Less stutter; new objects may pop in a moment late."),
             initialCheckedState = NativeSettings::getAsyncShaderCompile,
             onCheckedChanged = NativeSettings::setAsyncShaderCompile,
         )
         Toggle(
             label = tr("Optimize shaders before the driver"),
-            description = tr("Runs an extra optimization pass on every new shader. Turning it off makes new shaders compile faster on the CPU, which can reduce stutter on phones. The graphics driver still optimizes the shader. Applies to shaders compiled from now on; clear the shader cache to compare.\nVulkan only"),
+            description = tr("Extra shader optimization pass. Off: new shaders compile faster (less stutter); the driver still optimizes."),
             initialCheckedState = NativeSettings::getSpirvOptimizer,
             onCheckedChanged = NativeSettings::setSpirvOptimizer,
         )
         SingleSelection(
             label = tr("Turnip render mode"),
+            description = tr("How the Turnip driver renders. Tile memory is usually fastest on Adreno."),
             initialChoice = NativeSettings::getTurnipRenderMode,
             onChoiceChanged = NativeSettings::setTurnipRenderMode,
             choiceToString = { turnipRenderModeToString(it) },
@@ -56,13 +57,27 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
         )
         SingleSelection(
             label = tr("GPU work batch size"),
+            description = tr("How much work is sent to the GPU at once. Smaller starts the GPU sooner; Automatic adapts."),
             initialChoice = NativeSettings::getSubmitBatch,
             onChoiceChanged = NativeSettings::setSubmitBatch,
             choiceToString = { submitBatchToString(it) },
-            choices = listOf(300, 150, 75, 25),
+            choices = listOf(0, 300, 150, 75, 25),
+        )
+        Toggle(
+            label = tr("Framebuffer compression"),
+            description = tr("GPU compresses rendered images: less GPU time and power. Turn off if colors look wrong. Applies at game start."),
+            initialCheckedState = NativeSettings::getFramebufferCompression,
+            onCheckedChanged = NativeSettings::setFramebufferCompression,
+        )
+        Toggle(
+            label = tr("Don't wait for occlusion queries (experimental)"),
+            description = tr("Faster in some games (e.g. BotW). Sun glare and lens flares may lag a frame."),
+            initialCheckedState = NativeSettings::getSkipQuerySync,
+            onCheckedChanged = NativeSettings::setSkipQuerySync,
         )
         SingleSelection(
             label = tr("VSync"),
+            description = tr("Triple buffering: smooth, no waiting. Match emulated display: steady pacing, best at 120 Hz."),
             initialChoice = {
                 when (val mode = NativeSettings.getVsyncMode()) {
                     NativeSettings.VSyncMode.OFF -> NativeSettings.VSyncMode.TRIPLE_BUFFERING
@@ -79,12 +94,13 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
         )
         Toggle(
             label = tr("Accurate barriers"),
-            description = tr("Disabling the accurate barriers option will lead to flickering graphics but may improve performance. It is highly recommended to leave it turned on"),
+            description = tr("Keep on. Off can be faster but causes flickering graphics."),
             initialCheckedState = NativeSettings::getAccurateBarriers,
             onCheckedChanged = NativeSettings::setAccurateBarriers,
         )
         SingleSelection(
             label = tr("Fullscreen scaling"),
+            description = tr("Keep the game's shape or fill the screen."),
             initialChoice = NativeSettings::getFullscreenScaling,
             onChoiceChanged = NativeSettings::setFullscreenScaling,
             choiceToString = { fullscreenScalingModeToString(it) },
@@ -95,6 +111,7 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
         )
         SingleSelection(
             label = tr("Upscale filter"),
+            description = tr("How the image is smoothed when enlarged to the screen."),
             initialChoice = NativeSettings::getUpscalingFilter,
             onChoiceChanged = NativeSettings::setUpscalingFilter,
             choiceToString = { scalingFilterToString(it) },
@@ -102,6 +119,7 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
         )
         SingleSelection(
             label = tr("Downscale filter"),
+            description = tr("How the image is smoothed when shrunk to the screen."),
             initialChoice = NativeSettings::getDownscalingFilter,
             onChoiceChanged = NativeSettings::setDownscalingFilter,
             choiceToString = { scalingFilterToString(it) },
@@ -111,6 +129,7 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
 }
 
 private fun submitBatchToString(groups: Int) = when (groups) {
+    0 -> tr("Automatic (when the GPU runs low)")
     300 -> tr("300 draw groups (upstream Cemu)")
     150 -> tr("150 draw groups")
     75 -> tr("75 draw groups (recommended)")

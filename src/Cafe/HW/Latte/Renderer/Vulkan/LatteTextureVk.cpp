@@ -1,7 +1,27 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
+#include "config/CemuConfig.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureViewVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
+
+// Framebuffer compression: color textures that can be render targets are created without VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
+// so the driver may compress them. Vulkan then only allows views in the texture's own format. Games rarely view a render
+// target in another format (none of about 4000 textures in Breath of the Wild); when one does, its view falls back to the
+// texture's own format and every texture created afterwards is mutable again, as before
+static std::atomic<bool> s_compressionFallback{ false };
+
+bool LatteTextureVk_UseCompressibleRenderTargets()
+{
+	return GetConfig().vk_framebuffer_compression && !s_compressionFallback.load(std::memory_order_relaxed);
+}
+
+void LatteTextureVk_NoteCompressionFallback()
+{
+	performanceMonitor.vk.numCompressionFallbacks++;
+	if (!s_compressionFallback.exchange(true))
+		cemuLog_log(LogType::Force, "Framebuffer compression: a render target was viewed in another format; textures created from now on are mutable again");
+}
 
 LatteTextureVk::LatteTextureVk(class VulkanRenderer* vkRenderer, Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddress, Latte::E_GX2SURFFMT format, uint32 width, uint32 height, uint32 depth, uint32 pitch, uint32 mipLevels, uint32 swizzle,
 	Latte::E_HWTILEMODE tileMode, bool isDepth)
@@ -55,7 +75,14 @@ LatteTextureVk::LatteTextureVk(class VulkanRenderer* vkRenderer, Latte::E_DIM di
 		imageInfo.flags |= VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT;
 	}
 	if (isDepth == false)
-		imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+	{
+		// textures that can be render targets skip the mutable flag when framebuffer compression is on: Turnip turns
+		// compression (UBWC) off for mutable images. See LatteTextureVk_UseCompressibleRenderTargets
+		const bool canBeRenderTarget = Latte::IsCompressedFormat(format) == false && texFormatInfo.vkImageFormat != VK_FORMAT_R4G4_UNORM_PACK8;
+		if (!canBeRenderTarget || !LatteTextureVk_UseCompressibleRenderTargets())
+			imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+		performanceMonitor.vk.numColorTexturesCreated++;
+	}
 
 	if (isDepth)
 	{

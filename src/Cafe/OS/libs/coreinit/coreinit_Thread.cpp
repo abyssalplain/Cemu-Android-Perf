@@ -1438,8 +1438,15 @@ namespace coreinit
 		SetThreadName(fmt::format("OSSched[core={}]", (uintptr_t)_assignedCoreIndex).c_str());
 		t_assignedCoreIndex = (sint32)(uintptr_t)_assignedCoreIndex;
 		// the fastest core belongs to the render thread (it sets the frame rate on phones). Measured on a Snapdragon 8 Gen 2:
-		// letting the main emulated core share it was slower than keeping all emulated cores on the other cores
-		KeepCurrentThreadOffFastestCores();
+		// letting the main emulated core share it was slower than keeping all emulated cores on the other cores.
+		// The game's main thread runs on emulated core 1 (or on the only emulation thread in single-core mode) and works
+		// about as long per frame as the render thread, so it goes on the other fast cores where it can't land on a slow
+		// efficiency core. The other emulated cores only avoid the render thread's core
+		const bool isMainCoreThread = g_isMulticoreMode ? t_assignedCoreIndex == 1 : true;
+		if (isMainCoreThread)
+			PinCurrentThreadToGameCores(g_isMulticoreMode ? "Emulated core 1 (game main thread)" : "Emulation thread (single-core mode)");
+		else
+			KeepCurrentThreadOffFastestCores();
 
 		enableFlushDenormalsToZero();
 

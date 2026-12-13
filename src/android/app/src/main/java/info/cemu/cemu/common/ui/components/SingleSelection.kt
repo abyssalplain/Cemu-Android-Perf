@@ -64,11 +64,13 @@ fun <T> SingleSelection(
     choiceToString: (T) -> String,
     isChoiceEnabled: (T) -> Boolean = { true },
     enabled: Boolean = true,
+    description: String? = null,
     onChoiceChanged: (T) -> Unit,
 ) {
     var choice by rememberSaveable { mutableStateOf(initialChoice()) }
     SingleSelection(
         label = label,
+        description = description,
         choice = choice,
         choices = choices,
         modifier = modifier,
@@ -91,6 +93,7 @@ fun <T> SingleSelection(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isChoiceEnabled: (T) -> Boolean = { true },
+    description: String? = null,
     onChoiceChanged: (T) -> Unit,
 ) {
     var showSelectDialog by rememberSaveable { mutableStateOf(false) }
@@ -118,6 +121,13 @@ fun <T> SingleSelection(
                 fontWeight = FontWeight.Medium,
                 fontSize = 20.sp,
             )
+            if (description != null) {
+                Text(
+                    text = description,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
             Text(
                 text = choiceToString(choice),
                 modifier = Modifier.padding(vertical = 8.dp),

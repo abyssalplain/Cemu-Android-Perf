@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
+#include "config/CemuConfig.h"
 #include "Cafe/OS/libs/gx2/GX2.h" // for write gatherer and special state. Get rid of dependency
 #include "Cafe/OS/libs/gx2/GX2_Misc.h" // for GX2::sGX2MainCoreIndex. Legacy dependency
 #include "Cafe/OS/libs/gx2/GX2_Event.h" // for notification callbacks
@@ -177,6 +178,27 @@ static void LatteCP_SleepUntilWork(uint32 wakeSequence, uint64 timeoutNs)
 #else
 	std::this_thread::yield();
 #endif
+}
+
+// GX2DrawDone on Vulkan: the game expects the GPU to be done, so texture readbacks it started must have reached guest
+// memory and occlusion queries must have results. Readbacks always wait (the game reads that memory next). With
+// vk_drawdone_skip_query_sync the queries don't: the command buffer is submitted and their results arrive when the GPU
+// gets there (they are collected at the next draws or emulated vsync). GX2QueryGetOcclusionResult reports "not ready"
+// until then, which games handle, but an effect that depends on a query may lag a frame
+static void LatteCP_syncAsyncOperations()
+{
+	performanceMonitor.vk.syncReadbacks.begin();
+	LatteTextureReadback_UpdateFinishedTransfers(true);
+	performanceMonitor.vk.syncReadbacks.end();
+	if (GetConfig().vk_drawdone_skip_query_sync)
+	{
+		g_renderer->Flush(false);
+		LatteQuery_UpdateFinishedQueries();
+		return;
+	}
+	performanceMonitor.vk.syncQueries.begin();
+	LatteQuery_UpdateFinishedQueriesForceFinishAll();
+	performanceMonitor.vk.syncQueries.end();
 }
 
 uint32 LatteCP_readU32Deprc()
@@ -1375,8 +1397,7 @@ void LatteCP_processCommandBuffer(DrawPassContext& drawPassCtx)
 				}
 				case IT_HLE_SYNC_ASYNC_OPERATIONS:
 				{
-					LatteTextureReadback_UpdateFinishedTransfers(true);
-					LatteQuery_UpdateFinishedQueriesForceFinishAll();
+					LatteCP_syncAsyncOperations();
 					break;
 				}
 				default:
@@ -1680,8 +1701,7 @@ void LatteCP_ProcessRingbuffer()
 			case IT_HLE_SYNC_ASYNC_OPERATIONS:
 			{
 				//LatteCP_skipWords<LatteCP_readU32Deprc>(nWords);
-				LatteTextureReadback_UpdateFinishedTransfers(true);
-				LatteQuery_UpdateFinishedQueriesForceFinishAll();
+				LatteCP_syncAsyncOperations();
 				break;
 			}
 			default:

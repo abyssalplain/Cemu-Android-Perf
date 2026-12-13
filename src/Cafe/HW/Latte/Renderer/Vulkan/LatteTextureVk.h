@@ -6,6 +6,9 @@
 
 #include "Cafe/HW/Latte/Renderer/Vulkan/VKRBase.h"
 
+bool LatteTextureVk_UseCompressibleRenderTargets();
+void LatteTextureVk_NoteCompressionFallback();
+
 class LatteTextureVk : public LatteTexture
 {
 public:
@@ -19,6 +22,8 @@ public:
 	VKRObjectTexture* GetImageObj() const { return vkObjTex; };
 	
 	VkFormat GetFormat() const { return vkObjTex->m_format; }
+	// set once a view of this texture uses a different Vulkan format (counted in performanceMonitor.vk.numColorTexturesReinterpreted)
+	bool m_viewedInOtherFormat = false;
 	VkImageAspectFlags GetImageAspect() const { return vkObjTex->m_imageAspect; }
 
 	VkImageLayout GetImageLayout(VkImageSubresource& subresource)

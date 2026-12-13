@@ -54,6 +54,23 @@ uint32 LatteTextureVk_AdjustTextureCompSel(Latte::E_GX2SURFFMT format, uint32 co
 	return compSel;
 }
 
+// counts color textures that are viewed in a Vulkan format other than their own, and logs each new pair of formats once.
+// Only color textures are created with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; this shows which format pairs games really need
+static void LatteTextureViewVk_NoteFormatReinterpretation(LatteTextureVk* texture, Latte::E_GX2SURFFMT viewLatteFormat, VkFormat viewFormat)
+{
+	if (!texture->m_viewedInOtherFormat)
+	{
+		texture->m_viewedInOtherFormat = true;
+		performanceMonitor.vk.numColorTexturesReinterpreted++;
+	}
+	static std::set<std::pair<VkFormat, VkFormat>> s_loggedPairs;
+	const auto pair = std::make_pair(texture->GetFormat(), viewFormat);
+	if (s_loggedPairs.size() >= 64 || !s_loggedPairs.insert(pair).second)
+		return;
+	cemuLog_log(LogType::Force, "Texture format reinterpreted: image VkFormat {} (Latte 0x{:x}) viewed as VkFormat {} (Latte 0x{:x}), {}x{}",
+		(uint32)texture->GetFormat(), (uint32)texture->format, (uint32)viewFormat, (uint32)viewLatteFormat, texture->width, texture->height);
+}
+
 LatteTextureViewVk::LatteTextureViewVk(VkDevice device, LatteTextureVk* texture, Latte::E_DIM dim, Latte::E_GX2SURFFMT format, sint32 firstMip, sint32 mipCount, sint32 firstSlice, sint32 sliceCount)
 	: LatteTextureView(texture, firstMip, mipCount, firstSlice, sliceCount, dim, format), m_device(device)
 {
@@ -70,6 +87,17 @@ LatteTextureViewVk::LatteTextureViewVk(VkDevice device, LatteTextureVk* texture,
 	}
 	else
 		m_format = texture->GetFormat();
+	if (!texture->isDepth && m_format != texture->GetFormat())
+	{
+		LatteTextureViewVk_NoteFormatReinterpretation(texture, format, m_format);
+		if ((texture->GetImageObj()->m_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) == 0)
+		{
+			// created for framebuffer compression: Vulkan allows no view in another format. Use its own format (colors
+			// may be wrong for this view) and make later textures mutable
+			m_format = texture->GetFormat();
+			LatteTextureVk_NoteCompressionFallback();
+		}
+	}
 	m_uniqueId = VulkanRenderer::GetInstance()->GenUniqueId();
 }
 
