@@ -4692,6 +4692,12 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	}
 	ImGui::Text("Clears folded into pass %u  separate %u%s", pm.vk.clearsFolded.get(), pm.vk.clearsSeparate.get(), GetConfig().vk_fold_clears ? "" : " (folding off)");
 	ImGui::Text("Build  %s", CEMU_CPU_TARGET_NAME);
+	if (m_vendor == GfxVendor::Turnip)
+	{
+		// Mesa reads TU_DEBUG once per process, when the driver starts: the first value seen here is the one in effect
+		static const std::string s_tuDebug = [] { const char* v = getenv("TU_DEBUG"); return std::string(v ? v : ""); }();
+		ImGui::Text("Turnip mode %s", s_tuDebug.empty() ? "driver decides" : s_tuDebug == "sysmem" ? "direct to memory (sysmem)" : s_tuDebug == "gmem" ? "tile memory (gmem)" : s_tuDebug.c_str());
+	}
 	ImGui::Text("Cores  render cpu%d [%s]  game cpu%d [%s]  re-pinned %u", GetCurrentCpuCore(), CoreMaskText(GetCurrentThreadAllowedCoreMask()).c_str(),
 		pm.vk.gameThreadCpu.load(std::memory_order_relaxed), CoreMaskText(pm.vk.gameThreadAllowedCores.load(std::memory_order_relaxed)).c_str(), GetRepinCount());
 	// skipped: pipeline still compiling. linked: drawn with a fast-linked pipeline while the optimized one compiles
