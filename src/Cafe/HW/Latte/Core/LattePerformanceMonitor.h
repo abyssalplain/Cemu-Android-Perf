@@ -208,6 +208,8 @@ typedef struct
 		std::atomic<uint32> ppcDirectJumpsUnlinked{ 0 };
 		std::atomic<uint32> ppcDirectJumpsOutOfRange{ 0 };
 		std::atomic<uint32> ppcDirectJumpsFailed{ 0 };
+		std::atomic<uint32> ppcCodeRegionUsedKB{ 0 }; // shared code region (direct jumps on)
+		std::atomic<uint32> ppcCodeOutsideRegion{ 0 }; // functions that did not fit
 		// translator thread: longest wait of new code in the queue before translation started, and time spent translating.
 		// Collected over one second for the overlay
 		std::atomic<uint32> ppcQueueWaitMaxUs{ 0 };

@@ -860,6 +860,8 @@ void PPCRecompiler_init()
 	// read once per boot: code generated with and without patchable jumps must not be mixed with a changed setting
 	ppcRecompilerDirectJumps = GetConfig().cpu_direct_jumps.GetValue();
 	DirectJumps::s_sitesByTarget.clear();
+	if (ppcRecompilerDirectJumps)
+		PPCRecompilerAArch64Gen_initCodeRegion();
 	cemuLog_log(LogType::Force, "Recompiler: direct jumps between functions {}", ppcRecompilerDirectJumps ? "on" : "off");
 #endif
 	ppcRecompilerInstanceData = (PPCRecompilerInstanceData_t*)MemMapper::ReserveMemory(nullptr, sizeof(PPCRecompilerInstanceData_t), MemMapper::PAGE_PERMISSION::P_RW);

@@ -4665,6 +4665,9 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	if (ppcRecompilerDirectJumps)
 		ImGui::Text("Links  %u direct, %u undone, %u too far, %u failed", pm.vk.ppcDirectJumpsLinked.load(std::memory_order_relaxed), pm.vk.ppcDirectJumpsUnlinked.load(std::memory_order_relaxed),
 			pm.vk.ppcDirectJumpsOutOfRange.load(std::memory_order_relaxed), pm.vk.ppcDirectJumpsFailed.load(std::memory_order_relaxed));
+	if (ppcRecompilerDirectJumps)
+		ImGui::Text("Code   region %.1f of 128MB, %u functions outside", (double)pm.vk.ppcCodeRegionUsedKB.load(std::memory_order_relaxed) / 1024.0,
+			pm.vk.ppcCodeOutsideRegion.load(std::memory_order_relaxed));
 	else
 		ImGui::Text("Links  off (jump table only)");
 	}
