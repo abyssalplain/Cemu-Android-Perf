@@ -3582,10 +3582,7 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
 	cemu_assert_debug(m_numSubmittedCmdBuffers > 0);
 
 	// wait for the previous frame to finish rendering
-	// with vk_two_frames_in_flight wait for the frame before that instead: the render thread can then start the next frame
-	// while the GPU still finishes the previous one, at the cost of about one frame of extra latency
-	WaitCommandBufferFinished(GetConfig().vk_two_frames_in_flight ? m_commandBufferIDOfPrevPrevFrame : m_commandBufferIDOfPrevFrame);
-	m_commandBufferIDOfPrevPrevFrame = m_commandBufferIDOfPrevFrame;
+	WaitCommandBufferFinished(m_commandBufferIDOfPrevFrame);
 	m_commandBufferIDOfPrevFrame = currentFrameCmdBufferID;
 
 	chainInfo.WaitAvailableFence();
@@ -4646,8 +4643,8 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	const std::string batchMode = m_submitWhenGpuRunsOut ? std::string("auto") : fmt::format("{}", std::clamp<sint32>(GetConfig().vk_submit_batch, 10, 1000));
 	ImGui::Text("GPU    busy %.1fms in %u batches (%s)", (double)pm.vk.gpuBusyNsPrevious / 1000000.0, pm.vk.gpuBusyCmdBuffersPrevious, batchMode.c_str());
 	// the rest of the GPU's frame: time with nothing submitted, and time it took beyond its own measured busy time
-	ImGui::Text("GPU    no work %.1fms  unexplained %.1fms  frames in flight %d", (double)pm.vk.gpuNoWorkNsPrevious / 1000000.0,
-		(double)pm.vk.gpuUnexplainedNsPrevious / 1000000.0, GetConfig().vk_two_frames_in_flight ? 2 : 1);
+	ImGui::Text("GPU    no work %.1fms  unexplained %.1fms", (double)pm.vk.gpuNoWorkNsPrevious / 1000000.0,
+		(double)pm.vk.gpuUnexplainedNsPrevious / 1000000.0);
 	if (const uint32 gpuMhz = ReadGpuClockMhz(); gpuMhz > 0)
 		ImGui::Text("GPU    clock %u MHz", gpuMhz);
 	ImGui::Text("Tex    %u of %u reinterpreted, compression %s (%u fallbacks)", pm.vk.numColorTexturesReinterpreted, pm.vk.numColorTexturesCreated,

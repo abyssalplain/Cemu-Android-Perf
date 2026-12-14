@@ -741,7 +741,6 @@ private:
 	size_t m_commandBufferIndex = 0; // current buffer being filled
 	size_t m_commandBufferSyncIndex = 0; // latest buffer that finished execution (updated on submit)
 	size_t m_commandBufferIDOfPrevFrame = 0;
-	size_t m_commandBufferIDOfPrevPrevFrame = 0; // with vk_two_frames_in_flight the swap waits for this one instead
 	// GPU timeline for the overlay: when each command buffer was submitted and when the fence watcher saw it finish (CPU
 	// clock, ns). Together with the GPU timestamps this splits the GPU's frame into busy, waiting for work, and unexplained
 	struct

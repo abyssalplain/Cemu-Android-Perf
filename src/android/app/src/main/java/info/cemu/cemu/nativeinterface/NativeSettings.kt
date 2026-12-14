@@ -62,12 +62,6 @@ object NativeSettings {
     external fun setSkipReadbackSync(enabled: Boolean)
 
     @JvmStatic
-    external fun getTwoFramesInFlight(): Boolean
-
-    @JvmStatic
-    external fun setTwoFramesInFlight(enabled: Boolean)
-
-    @JvmStatic
     external fun getFoldClears(): Boolean
 
     @JvmStatic

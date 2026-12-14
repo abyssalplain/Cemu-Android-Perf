@@ -470,8 +470,6 @@ struct CemuConfig
 	// GX2DrawDone on Vulkan: don't wait for texture readbacks that are still on the GPU. They are written to guest memory
 	// when the GPU finishes them, so the game may see them a frame late
 	ConfigValue<bool> vk_drawdone_skip_readback_sync{ false };
-	// at each frame, wait for the GPU to finish the frame before the previous one instead of the previous one
-	ConfigValue<bool> vk_two_frames_in_flight{ false };
 	// clear images in tile memory at the start of the render pass that draws into them, instead of separately (see VulkanRenderer.h)
 	ConfigValue<bool> vk_fold_clears{ false };
 	// translated PPC functions jump straight to each other instead of through the jump table (read at game start)

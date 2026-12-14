@@ -82,12 +82,6 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             onCheckedChanged = NativeSettings::setSkipReadbackSync,
         )
         Toggle(
-            label = tr("Let the CPU run a frame ahead (experimental)"),
-            description = tr("Can raise FPS when the GPU finishes frames late. Adds about one frame of input delay."),
-            initialCheckedState = NativeSettings::getTwoFramesInFlight,
-            onCheckedChanged = NativeSettings::setTwoFramesInFlight,
-        )
-        Toggle(
             label = tr("Clear images inside render passes (experimental)"),
             description = tr("Saves GPU memory traffic on tile-based GPUs like Adreno. Same picture; turn off if anything looks wrong."),
             initialCheckedState = NativeSettings::getFoldClears,

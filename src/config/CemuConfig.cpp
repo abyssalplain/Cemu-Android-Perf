@@ -148,7 +148,6 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	vk_submit_batch = graphic.get("vkSubmitBatch", vk_submit_batch);
 	vk_drawdone_skip_query_sync = graphic.get("vkDrawDoneSkipQuerySync", vk_drawdone_skip_query_sync);
 	vk_drawdone_skip_readback_sync = graphic.get("vkDrawDoneSkipReadbackSync", vk_drawdone_skip_readback_sync);
-	vk_two_frames_in_flight = graphic.get("vkTwoFramesInFlight", vk_two_frames_in_flight);
 	vk_fold_clears = graphic.get("vkFoldClears", vk_fold_clears);
 	cpu_direct_jumps = graphic.get("cpuDirectJumps", cpu_direct_jumps);
 	vk_framebuffer_compression = graphic.get("vkFramebufferCompression", vk_framebuffer_compression);
@@ -396,7 +395,6 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("vkSubmitBatch", vk_submit_batch.GetValue());
 	graphic.set("vkDrawDoneSkipQuerySync", vk_drawdone_skip_query_sync.GetValue());
 	graphic.set("vkDrawDoneSkipReadbackSync", vk_drawdone_skip_readback_sync.GetValue());
-	graphic.set("vkTwoFramesInFlight", vk_two_frames_in_flight.GetValue());
 	graphic.set("vkFoldClears", vk_fold_clears.GetValue());
 	graphic.set("cpuDirectJumps", cpu_direct_jumps.GetValue());
 	graphic.set("vkFramebufferCompression", vk_framebuffer_compression.GetValue());
