@@ -111,6 +111,18 @@ Java_info_cemu_cemu_nativeinterface_NativeSettings_setOverlayDebugEnabled([[mayb
 	GetConfig().overlay.debug = enabled;
 }
 
+extern "C" [[maybe_unused]] JNIEXPORT jboolean JNICALL
+Java_info_cemu_cemu_nativeinterface_NativeSettings_isOverlayDebugDetailedEnabled([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
+{
+	return GetConfig().overlay.debug_detailed;
+}
+
+extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
+Java_info_cemu_cemu_nativeinterface_NativeSettings_setOverlayDebugDetailedEnabled([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jboolean enabled)
+{
+	GetConfig().overlay.debug_detailed = enabled;
+}
+
 extern "C" [[maybe_unused]] JNIEXPORT jint JNICALL
 Java_info_cemu_cemu_nativeinterface_NativeSettings_getNotificationsPosition([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
 {
@@ -219,30 +231,6 @@ Java_info_cemu_cemu_nativeinterface_NativeSettings_setSpirvOptimizer([[maybe_unu
 	GetConfig().vk_spirv_optimizer = enabled;
 }
 
-extern "C" [[maybe_unused]] JNIEXPORT jint JNICALL
-Java_info_cemu_cemu_nativeinterface_NativeSettings_getTurnipRenderMode([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
-{
-	return GetConfig().turnip_render_mode;
-}
-
-extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
-Java_info_cemu_cemu_nativeinterface_NativeSettings_setTurnipRenderMode([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jint mode)
-{
-	GetConfig().turnip_render_mode = std::clamp<jint>(mode, 0, 2);
-}
-
-extern "C" [[maybe_unused]] JNIEXPORT jint JNICALL
-Java_info_cemu_cemu_nativeinterface_NativeSettings_getSubmitBatch([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
-{
-	return GetConfig().vk_submit_batch;
-}
-
-extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
-Java_info_cemu_cemu_nativeinterface_NativeSettings_setSubmitBatch([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jint draws)
-{
-	GetConfig().vk_submit_batch = draws == 0 ? 0 : std::clamp<sint32>(draws, 10, 1000);
-}
-
 extern "C" [[maybe_unused]] JNIEXPORT jboolean JNICALL
 Java_info_cemu_cemu_nativeinterface_NativeSettings_getFramebufferCompression([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
 {
@@ -277,18 +265,6 @@ extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
 Java_info_cemu_cemu_nativeinterface_NativeSettings_setSkipReadbackSync([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jboolean enabled)
 {
 	GetConfig().vk_drawdone_skip_readback_sync = enabled;
-}
-
-extern "C" [[maybe_unused]] JNIEXPORT jboolean JNICALL
-Java_info_cemu_cemu_nativeinterface_NativeSettings_getFoldClears([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
-{
-	return GetConfig().vk_fold_clears;
-}
-
-extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
-Java_info_cemu_cemu_nativeinterface_NativeSettings_setFoldClears([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz, jboolean enabled)
-{
-	GetConfig().vk_fold_clears = enabled;
 }
 
 extern "C" [[maybe_unused]] JNIEXPORT jboolean JNICALL

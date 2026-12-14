@@ -144,11 +144,8 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	fullscreen_scaling = graphic.get("FullscreenScaling", kKeepAspectRatio);
 	async_compile = graphic.get("AsyncCompile", async_compile);
 	vk_spirv_optimizer = graphic.get("vkSpirvOptimizer", vk_spirv_optimizer);
-	turnip_render_mode = graphic.get("turnipRenderMode", turnip_render_mode);
-	vk_submit_batch = graphic.get("vkSubmitBatch", vk_submit_batch);
 	vk_drawdone_skip_query_sync = graphic.get("vkDrawDoneSkipQuerySync", vk_drawdone_skip_query_sync);
 	vk_drawdone_skip_readback_sync = graphic.get("vkDrawDoneSkipReadbackSync", vk_drawdone_skip_readback_sync);
-	vk_fold_clears = graphic.get("vkFoldClears", vk_fold_clears);
 	cpu_direct_jumps = graphic.get("cpuDirectJumps", cpu_direct_jumps);
 	vk_framebuffer_compression = graphic.get("vkFramebufferCompression", vk_framebuffer_compression);
 	vk_accurate_barriers = graphic.get("vkAccurateBarriers", true); // this used to be "VulkanAccurateBarriers" but because we changed the default to true in 1.27.1 the option name had to be changed
@@ -169,6 +166,7 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 		overlay.ram_usage = overlay_node.get("RAMUsage", false);
 		overlay.vram_usage = overlay_node.get("VRAMUsage", false);
 		overlay.debug = overlay_node.get("Debug", false);
+		overlay.debug_detailed = overlay_node.get("DebugDetailed", false);
 
 		notification.controller_profiles = overlay_node.get("ControllerProfiles", true);
 		notification.controller_battery = overlay_node.get("ControllerBattery", true);
@@ -391,11 +389,8 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("FullscreenScaling", fullscreen_scaling);
 	graphic.set("AsyncCompile", async_compile.GetValue());
 	graphic.set("vkSpirvOptimizer", vk_spirv_optimizer.GetValue());
-	graphic.set("turnipRenderMode", turnip_render_mode.GetValue());
-	graphic.set("vkSubmitBatch", vk_submit_batch.GetValue());
 	graphic.set("vkDrawDoneSkipQuerySync", vk_drawdone_skip_query_sync.GetValue());
 	graphic.set("vkDrawDoneSkipReadbackSync", vk_drawdone_skip_readback_sync.GetValue());
-	graphic.set("vkFoldClears", vk_fold_clears.GetValue());
 	graphic.set("cpuDirectJumps", cpu_direct_jumps.GetValue());
 	graphic.set("vkFramebufferCompression", vk_framebuffer_compression.GetValue());
 	graphic.set("vkAccurateBarriers", vk_accurate_barriers);
@@ -411,6 +406,7 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	overlay_node.set("RAMUsage", overlay.ram_usage);
 	overlay_node.set("VRAMUsage", overlay.vram_usage);
 	overlay_node.set("Debug", overlay.debug);
+	overlay_node.set("DebugDetailed", overlay.debug_detailed);
 
 	auto notification_node = graphic.set("Notification");
 	notification_node.set("Position", notification.position);

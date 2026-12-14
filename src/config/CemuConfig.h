@@ -463,22 +463,19 @@ struct CemuConfig
 	// Vulkan: draw groups recorded per command buffer before it is submitted (upstream Cemu uses 300). Smaller batches let
 	// the GPU start sooner, which shortens waits when the game syncs with the GPU. 75 measured best on a Snapdragon 8 Gen 2.
 	// 0 = automatic: submit as soon as the GPU is about to run out of work (at least 25, at most 300 draw groups)
-	ConfigValue<sint32> vk_submit_batch{ 75 };
+	ConfigValue<sint32> vk_submit_batch{ 75 }; // fixed (no longer a setting): draws per command buffer, 0 = submit when the GPU runs low
 	// Experimental: at GX2DrawDone, don't wait for occlusion queries to finish on the GPU (texture readbacks still wait).
 	// Removes a GPU round trip per sync; effects that use queries (sun glare, lens flares) may update a frame later
 	ConfigValue<bool> vk_drawdone_skip_query_sync{ false };
 	// GX2DrawDone on Vulkan: don't wait for texture readbacks that are still on the GPU. They are written to guest memory
 	// when the GPU finishes them, so the game may see them a frame late
 	ConfigValue<bool> vk_drawdone_skip_readback_sync{ false };
-	// clear images in tile memory at the start of the render pass that draws into them, instead of separately (see VulkanRenderer.h)
-	ConfigValue<bool> vk_fold_clears{ false };
 	// translated PPC functions jump straight to each other instead of through the jump table (read at game start)
-	ConfigValue<bool> cpu_direct_jumps{ false };
+	ConfigValue<bool> cpu_direct_jumps{ true };
 	// Create color textures that can be render targets without VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, so the driver can use
 	// framebuffer compression (UBWC on Adreno). A texture later viewed in another format falls back to its own format for
 	// that view and all textures created afterwards are made mutable again. Applies to textures created from then on
 	ConfigValue<bool> vk_framebuffer_compression{ true };
-	ConfigValue<sint32> turnip_render_mode{ 0 }; // Mesa Turnip only, sets TU_DEBUG before Vulkan starts: 0 = driver decides, 1 = sysmem (draw straight to RAM), 2 = gmem (draw through tile memory). Needs an app restart
 	ConfigValue<bool> vk_spirv_optimizer{ true }; // run the SPIR-V optimizer on shaders converted from GLSL. Disabling it makes shader compilation cheaper on the CPU, the driver still optimizes
 #ifdef ENABLE_METAL
 	ConfigValue<bool> force_mesh_shaders{ false };
@@ -503,6 +500,7 @@ struct CemuConfig
 		bool ram_usage = false;
 		bool vram_usage = false;
 		bool debug = false;
+		bool debug_detailed = false; // with debug: also the investigation counters and Vulkan object counts
 	} overlay{};
 
 	struct

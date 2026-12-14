@@ -43,26 +43,6 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             initialCheckedState = NativeSettings::getSpirvOptimizer,
             onCheckedChanged = NativeSettings::setSpirvOptimizer,
         )
-        SingleSelection(
-            label = tr("Turnip render mode"),
-            description = tr("How the Turnip driver renders. Tile memory is usually fastest on Adreno."),
-            initialChoice = NativeSettings::getTurnipRenderMode,
-            onChoiceChanged = NativeSettings::setTurnipRenderMode,
-            choiceToString = { turnipRenderModeToString(it) },
-            choices = listOf(
-                NativeSettings.TurnipRenderMode.AUTO,
-                NativeSettings.TurnipRenderMode.SYSMEM,
-                NativeSettings.TurnipRenderMode.GMEM
-            ),
-        )
-        SingleSelection(
-            label = tr("GPU work batch size"),
-            description = tr("How much work is sent to the GPU at once. Smaller starts the GPU sooner; Automatic adapts."),
-            initialChoice = NativeSettings::getSubmitBatch,
-            onChoiceChanged = NativeSettings::setSubmitBatch,
-            choiceToString = { submitBatchToString(it) },
-            choices = listOf(0, 300, 150, 75, 25),
-        )
         Toggle(
             label = tr("Framebuffer compression"),
             description = tr("GPU compresses rendered images: less GPU time and power. Turn off if colors look wrong. Applies at game start."),
@@ -82,13 +62,7 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             onCheckedChanged = NativeSettings::setSkipReadbackSync,
         )
         Toggle(
-            label = tr("Clear images inside render passes (experimental)"),
-            description = tr("Saves GPU memory traffic on tile-based GPUs like Adreno. Same picture; turn off if anything looks wrong."),
-            initialCheckedState = NativeSettings::getFoldClears,
-            onCheckedChanged = NativeSettings::setFoldClears,
-        )
-        Toggle(
-            label = tr("CPU: direct jumps between translated code (experimental)"),
+            label = tr("CPU: direct jumps between translated code"),
             description = tr("Translated game functions call each other directly instead of through a lookup table. Takes effect at the next game start; turn off if a game crashes or freezes."),
             initialCheckedState = NativeSettings::getDirectJumps,
             onCheckedChanged = NativeSettings::setDirectJumps,
@@ -144,22 +118,6 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             choices = ScalingFilterChoices,
         )
     }
-}
-
-private fun submitBatchToString(groups: Int) = when (groups) {
-    0 -> tr("Automatic (when the GPU runs low)")
-    300 -> tr("300 draw groups (upstream Cemu)")
-    150 -> tr("150 draw groups")
-    75 -> tr("75 draw groups (recommended)")
-    25 -> tr("25 draw groups (GPU starts soonest)")
-    else -> tr("{0} draw groups", groups)
-}
-
-private fun turnipRenderModeToString(mode: Int) = when (mode) {
-    NativeSettings.TurnipRenderMode.AUTO -> tr("Driver decides")
-    NativeSettings.TurnipRenderMode.SYSMEM -> tr("Direct to memory (sysmem)")
-    NativeSettings.TurnipRenderMode.GMEM -> tr("Tile memory (gmem)")
-    else -> throw IllegalArgumentException("Invalid Turnip render mode: $mode")
 }
 
 private fun scalingFilterToString(scalingFilter: Int) = when (scalingFilter) {

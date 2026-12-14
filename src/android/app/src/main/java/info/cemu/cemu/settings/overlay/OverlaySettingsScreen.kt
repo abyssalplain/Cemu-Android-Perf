@@ -103,6 +103,12 @@ private fun OverlaySettings() {
         initialCheckedState = NativeSettings::isOverlayDebugEnabled,
         onCheckedChanged = NativeSettings::setOverlayDebugEnabled,
     )
+    Toggle(
+        label = tr("Detailed debug info"),
+        description = tr("With Debug on: also shows render pass, translator and Vulkan object counters"),
+        initialCheckedState = NativeSettings::isOverlayDebugDetailedEnabled,
+        onCheckedChanged = NativeSettings::setOverlayDebugDetailedEnabled,
+    )
 }
 
 @Composable

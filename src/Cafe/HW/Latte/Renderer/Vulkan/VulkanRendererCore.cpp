@@ -1265,12 +1265,7 @@ void VulkanRenderer::draw_setRenderPass()
 	bool isSplit = overridePassReuse && m_state.activeRenderpassFBO == fboVk;
 	if (isSplit)
 		performanceMonitor.vk.numSelfDependencyPassSplitsPerFrame.increment(); // same targets, but the pass is split for a self dependency
-	draw_endRenderPass(isSplit ? PassEnd::SelfDependency : PassEnd::TargetChange, false);
-	// pending clears of this pass's attachments become its load op; the rest are recorded here, before the pass begins
-	std::array<VkClearValue, 9> clearValues{};
-	uint32 clearMask = 0;
-	if (!m_pendingClears.empty())
-		clearMask = clears_takeForRenderPass(fboVk, clearValues);
+	draw_endRenderPass(isSplit ? PassEnd::SelfDependency : PassEnd::TargetChange);
 	if (m_state.descriptorSetsChanged)
 		sync_inputTexturesChanged();
 
@@ -1283,12 +1278,6 @@ void VulkanRenderer::draw_setRenderPass()
 	else
 	{
 		VkRenderPass renderPass = vkObjRenderPass->m_renderPass;
-		if (clearMask)
-		{
-			VKRObjectRenderPass* clearPassObj = fboVk->GetClearRenderPassObj(clearMask);
-			clearPassObj->flagForCurrentCommandBuffer();
-			renderPass = clearPassObj->m_renderPass;
-		}
 		VkFramebuffer framebuffer = vkObjFramebuffer->m_frameBuffer;
 		VkExtent2D extend = fboVk->GetExtend();
 
@@ -1298,8 +1287,7 @@ void VulkanRenderer::draw_setRenderPass()
 		renderPassInfo.framebuffer = framebuffer;
 		renderPassInfo.renderArea.offset = { 0, 0 };
 		renderPassInfo.renderArea.extent = extend;
-		renderPassInfo.clearValueCount = clearMask ? (uint32)clearValues.size() : 0;
-		renderPassInfo.pClearValues = clearMask ? clearValues.data() : nullptr;
+		renderPassInfo.clearValueCount = 0;
 		vkCmdBeginRenderPass(m_state.currentCommandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 	}
 
@@ -1310,7 +1298,7 @@ void VulkanRenderer::draw_setRenderPass()
 	m_state.activeRenderpassFBO = fboVk;
 	m_state.drawsInRenderPass = 0;
 	{
-		// every attachment is loaded at the start (unless cleared, see clear folding) and stored at the end of the pass
+		// every attachment is loaded at the start and stored at the end of the pass
 		uint32 numAttachments = 0;
 		for (sint32 i = 0; i < 8; i++)
 			if (fboVk->colorBuffer[i].texture)
@@ -1321,7 +1309,6 @@ void VulkanRenderer::draw_setRenderPass()
 		uint32 kiloPixels = (uint32)(((uint64)passExtent.width * passExtent.height) / 1000);
 		performanceMonitor.vk.passAttachments.increment(numAttachments);
 		performanceMonitor.vk.passAttachmentKPixels.increment(kiloPixels * numAttachments);
-		performanceMonitor.vk.passClearedAttachments.increment((uint32)std::popcount(clearMask & 0xFFu) + ((clearMask & VKRObjectRenderPass::CLEAR_DEPTH) ? 1 : 0));
 	}
 	occlusionQuery_onRenderPassBegin();
 	if (UseAttachmentFeedbackLoop() && currentSelfDependencyInfo.GetAspectMask() != m_state.feedbackLoopImageAspect)
@@ -1336,32 +1323,28 @@ void VulkanRenderer::draw_setRenderPass()
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 }
 
-void VulkanRenderer::draw_endRenderPass(PassEnd reason, bool flushPendingClears)
+void VulkanRenderer::draw_endRenderPass(PassEnd reason)
 {
-	if (m_state.activeRenderpassFBO)
-	{
-		auto& pm = performanceMonitor.vk;
-		pm.passEndReasons[(size_t)reason].increment();
-		m_state.lastEndedRenderpassFBO = m_state.activeRenderpassFBO;
-		m_state.lastPassEndWasForced = reason != PassEnd::TargetChange && reason != PassEnd::SelfDependency;
-		if (m_state.drawsInRenderPass == 0)
-			pm.passesEmpty.increment();
-		else if (m_state.drawsInRenderPass <= 2)
-			pm.passesSmall.increment();
-		pm.passDraws.increment(m_state.drawsInRenderPass);
-		m_state.drawsInRenderPass = 0;
-		occlusionQuery_onRenderPassEnding();
-		if (m_featureControl.deviceExtensions.dynamic_rendering)
-			vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
-		else
-			vkCmdEndRenderPass(m_state.currentCommandBuffer);
-		sync_RenderPassStoreTextures(m_state.activeRenderpassFBO);
-		m_state.activeRenderpassFBO = nullptr;
-		occlusionQuery_onRenderPassEnded();
-	}
-	// whatever comes next is not a render pass that could take the pending clears (copies, uploads, readbacks, submits...)
-	if (flushPendingClears && !m_pendingClears.empty())
-		clears_flushPending();
+	if (!m_state.activeRenderpassFBO)
+		return;
+	auto& pm = performanceMonitor.vk;
+	pm.passEndReasons[(size_t)reason].increment();
+	m_state.lastEndedRenderpassFBO = m_state.activeRenderpassFBO;
+	m_state.lastPassEndWasForced = reason != PassEnd::TargetChange && reason != PassEnd::SelfDependency;
+	if (m_state.drawsInRenderPass == 0)
+		pm.passesEmpty.increment();
+	else if (m_state.drawsInRenderPass <= 2)
+		pm.passesSmall.increment();
+	pm.passDraws.increment(m_state.drawsInRenderPass);
+	m_state.drawsInRenderPass = 0;
+	occlusionQuery_onRenderPassEnding();
+	if (m_featureControl.deviceExtensions.dynamic_rendering)
+		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
+	else
+		vkCmdEndRenderPass(m_state.currentCommandBuffer);
+	sync_RenderPassStoreTextures(m_state.activeRenderpassFBO);
+	m_state.activeRenderpassFBO = nullptr;
+	occlusionQuery_onRenderPassEnded();
 }
 
 // Defined in the Common renderer

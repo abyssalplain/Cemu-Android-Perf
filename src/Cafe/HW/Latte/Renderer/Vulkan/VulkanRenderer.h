@@ -586,30 +586,7 @@ private:
 	void draw_setRenderPass();
 	// why a render pass ended (overlay statistics)
 	enum class PassEnd : uint8 { TargetChange, SelfDependency, Clear, Upload, CopyImage, CopyDraw, Readback, Query, BufferUpload, BufferCopy, BufferStreamout, Submit, Other, Count };
-	void draw_endRenderPass(PassEnd reason, bool flushPendingClears = true);
-
-	// Clear folding (vk_fold_clears): a full clear of a color or depth slice is not recorded right away but kept pending. If
-	// the next render pass draws into exactly that slice, the pass clears it in tile memory when it begins (load op CLEAR)
-	// instead of the image being cleared in memory and then loaded back. Anything else that touches images first ends the
-	// render pass (draw_endRenderPass), which records all pending clears, so the order of operations never changes
-	struct PendingClear
-	{
-		LatteTextureVk* texture;
-		sint32 sliceIndex;
-		sint32 mipIndex;
-		bool isDepth;
-		bool clearDepth;
-		bool clearStencil;
-		VkClearValue value;
-	};
-	std::vector<PendingClear> m_pendingClears;
-	void clears_flushPending();
-	uint32 clears_takeForRenderPass(class CachedFBOVk* fboVk, std::array<VkClearValue, 9>& clearValues);
-public:
-	void clears_notifyTextureRelease(LatteTextureVk* texture);
-private:
-	void texture_clearColorSliceNow(LatteTexture* hostTexture, sint32 sliceIndex, sint32 mipIndex, float r, float g, float b, float a);
-	void texture_clearDepthSliceNow(LatteTexture* hostTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue);
+	void draw_endRenderPass(PassEnd reason);
 
 	void draw_beginSequence() override;
 	void draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, const LatteDrawcallContext& drawcallContext) override;

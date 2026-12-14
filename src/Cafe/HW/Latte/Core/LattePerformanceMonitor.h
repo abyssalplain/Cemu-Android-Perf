@@ -173,7 +173,6 @@ typedef struct
 		// texture readbacks at GX2DrawDone, per frame: copies only started there (the game asked shortly before), readbacks
 		// the GPU had not finished yet (waited for, or left in flight with vk_drawdone_skip_readback_sync), readbacks already
 		// done. For the waited ones: command buffers the GPU still had to finish first, and draws not yet submitted at all
-		// image clears per frame: folded into the next render pass (load op CLEAR) or done as a separate operation
 		// render passes per frame: why they ended (VulkanRenderer::PassEnd order), size, attachment load/store traffic
 		LattePerfStatCounter passEndReasons[13];
 		LattePerfStatCounter passesResumedSameTargets;
@@ -184,9 +183,6 @@ typedef struct
 		LattePerfStatCounter passDraws;
 		LattePerfStatCounter passAttachments;
 		LattePerfStatCounter passAttachmentKPixels;
-		LattePerfStatCounter passClearedAttachments;
-		LattePerfStatCounter clearsFolded;
-		LattePerfStatCounter clearsSeparate;
 		LattePerfStatCounter readbackStartedAtDrawDone;
 		LattePerfStatCounter readbackWaited;
 		LattePerfStatCounter readbackLeftInFlight;

@@ -25,24 +25,6 @@ object NativeSettings {
     @JvmStatic
     external fun setSpirvOptimizer(value: Boolean)
 
-    object TurnipRenderMode {
-        const val AUTO: Int = 0
-        const val SYSMEM: Int = 1
-        const val GMEM: Int = 2
-    }
-
-    @JvmStatic
-    external fun getTurnipRenderMode(): Int
-
-    @JvmStatic
-    external fun setTurnipRenderMode(value: Int)
-
-    @JvmStatic
-    external fun getSubmitBatch(): Int
-
-    @JvmStatic
-    external fun setSubmitBatch(draws: Int)
-
     @JvmStatic
     external fun getFramebufferCompression(): Boolean
 
@@ -60,12 +42,6 @@ object NativeSettings {
 
     @JvmStatic
     external fun setSkipReadbackSync(enabled: Boolean)
-
-    @JvmStatic
-    external fun getFoldClears(): Boolean
-
-    @JvmStatic
-    external fun setFoldClears(enabled: Boolean)
 
     @JvmStatic
     external fun getDirectJumps(): Boolean
@@ -213,6 +189,12 @@ object NativeSettings {
 
     @JvmStatic
     external fun setOverlayDebugEnabled(value: Boolean)
+
+    @JvmStatic
+    external fun isOverlayDebugDetailedEnabled(): Boolean
+
+    @JvmStatic
+    external fun setOverlayDebugDetailedEnabled(value: Boolean)
 
     @JvmStatic
     external fun getNotificationsPosition(): Int

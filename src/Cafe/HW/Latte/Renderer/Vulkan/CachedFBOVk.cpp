@@ -5,41 +5,6 @@
 void CachedFBOVk::CreateRenderPass()
 {
 	VKRObjectRenderPass::AttachmentInfo_t attachmentInfo;
-	BuildAttachmentInfo(attachmentInfo);
-	m_vkrObjRenderPass = new VKRObjectRenderPass(attachmentInfo);
-}
-
-VKRObjectRenderPass* CachedFBOVk::GetClearRenderPassObj(uint32 clearMask)
-{
-	for (auto& [mask, obj] : m_clearRenderPasses)
-		if (mask == clearMask)
-			return obj;
-	VKRObjectRenderPass::AttachmentInfo_t attachmentInfo;
-	BuildAttachmentInfo(attachmentInfo);
-	auto* obj = new VKRObjectRenderPass(attachmentInfo, Latte::GPU_LIMITS::NUM_COLOR_ATTACHMENTS, clearMask);
-	m_clearRenderPasses.emplace_back(clearMask, obj);
-	return obj;
-}
-
-// index of each attachment in the render pass (color attachments in order, then depth), -1 if not present
-sint32 CachedFBOVk::GetAttachmentIndex(sint32 colorIndex) const
-{
-	sint32 index = 0;
-	for (sint32 i = 0; i < 8; i++)
-	{
-		if (!colorBuffer[i].texture)
-			continue;
-		if (i == colorIndex)
-			return index;
-		index++;
-	}
-	if (colorIndex < 0 && depthBuffer.texture)
-		return index;
-	return -1;
-}
-
-void CachedFBOVk::BuildAttachmentInfo(VKRObjectRenderPass::AttachmentInfo_t& attachmentInfo)
-{
 
 	for (int i = 0; i < 8; ++i)
 	{
@@ -70,6 +35,8 @@ void CachedFBOVk::BuildAttachmentInfo(VKRObjectRenderPass::AttachmentInfo_t& att
 		// no depth attachment
 		attachmentInfo.depthAttachment.viewObj = nullptr;
 	}
+
+	m_vkrObjRenderPass = new VKRObjectRenderPass(attachmentInfo);
 }
 
 CachedFBOVk::~CachedFBOVk()
@@ -81,9 +48,6 @@ CachedFBOVk::~CachedFBOVk()
 	m_vkrObjFramebuffer = nullptr;
 	vkr->ReleaseDestructibleObject(m_vkrObjRenderPass);
 	m_vkrObjRenderPass = nullptr;
-	for (auto& [mask, obj] : m_clearRenderPasses)
-		vkr->ReleaseDestructibleObject(obj);
-	m_clearRenderPasses.clear();
 }
 
 VKRObjectTextureView* CachedFBOVk::GetColorBufferImageView(uint32 index)

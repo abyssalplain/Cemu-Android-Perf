@@ -239,21 +239,6 @@ Java_info_cemu_cemu_nativeinterface_NativeEmulation_setExternalScreenRotatedLeft
 	WindowSystem::GetWindowInfo().external_screen_rotated_left = rotated;
 }
 
-// Mesa Turnip reads TU_DEBUG when the driver starts, so this must run before the first Vulkan instance is created.
-// Newer Mesa reads it only once per process: changing the setting needs an app restart
-static void ApplyTurnipRenderMode()
-{
-	const sint32 mode = GetConfig().turnip_render_mode;
-	if (mode == 1)
-		setenv("TU_DEBUG", "sysmem", 1);
-	else if (mode == 2)
-		setenv("TU_DEBUG", "gmem", 1);
-	else
-		unsetenv("TU_DEBUG");
-	if (mode == 1 || mode == 2)
-		cemuLog_log(LogType::Force, "Turnip render mode: TU_DEBUG={}", mode == 1 ? "sysmem" : "gmem");
-}
-
 extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
 Java_info_cemu_cemu_nativeinterface_NativeEmulation_initializeEmulation([[maybe_unused]] JNIEnv* env, [[maybe_unused]] jclass clazz)
 {
@@ -264,7 +249,6 @@ Java_info_cemu_cemu_nativeinterface_NativeEmulation_initializeEmulation([[maybe_
 	ActiveSettings::Init();
 	LatteOverlay_init();
 	CemuCommonInit();
-	ApplyTurnipRenderMode();
 }
 
 extern "C" [[maybe_unused]] JNIEXPORT void JNICALL
@@ -272,7 +256,6 @@ Java_info_cemu_cemu_nativeinterface_NativeEmulation_initializeRenderer(JNIEnv* e
 {
 	static std::unique_ptr<NativeEmulation::TestSurface> testSurface;
 
-	ApplyTurnipRenderMode();
 	InitializeGlobalVulkan();
 	JNIUtils::HandleNativeException(env, [&]() {
 		testSurface = std::make_unique<NativeEmulation::TestSurface>();

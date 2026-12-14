@@ -161,8 +161,6 @@ void LattePerformanceMonitor_frameBegin()
 	performanceMonitor.vk.numBeginRenderpassPerFrame.reset();
 	performanceMonitor.vk.numSkippedDrawsPerFrame.reset();
 	performanceMonitor.vk.readbackStartedAtDrawDone.reset();
-	performanceMonitor.vk.clearsFolded.reset();
-	performanceMonitor.vk.clearsSeparate.reset();
 	for (auto& c : performanceMonitor.vk.passEndReasons)
 		c.reset();
 	performanceMonitor.vk.passesEmpty.reset();
@@ -173,7 +171,6 @@ void LattePerformanceMonitor_frameBegin()
 	performanceMonitor.vk.passDraws.reset();
 	performanceMonitor.vk.passAttachments.reset();
 	performanceMonitor.vk.passAttachmentKPixels.reset();
-	performanceMonitor.vk.passClearedAttachments.reset();
 	performanceMonitor.vk.readbackWaited.reset();
 	performanceMonitor.vk.readbackLeftInFlight.reset();
 	performanceMonitor.vk.readbackReady.reset();
