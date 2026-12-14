@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanTextureReadback.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 
@@ -84,6 +85,13 @@ bool LatteTextureReadbackInfoVk::IsFinished()
 void LatteTextureReadbackInfoVk::ForceFinish()
 {
 	const auto renderer = VulkanRenderer::GetInstance();
+	// what the GPU still has to get through before this copy: command buffers ahead of it, and if its own buffer was not
+	// submitted yet, the draws recorded into it
+	const uint64 finished = renderer->GetProcessedFinishedCommandBufferCount();
+	if (m_associatedCommandBufferId >= finished)
+		performanceMonitor.vk.readbackBuffersAhead.increment((uint32)(m_associatedCommandBufferId - finished));
+	if (m_associatedCommandBufferId == renderer->GetCurrentCommandBufferId())
+		performanceMonitor.vk.readbackUnsubmittedDraws.increment(renderer->GetRecordedDrawcallCount());
 	renderer->WaitCommandBufferFinished(m_associatedCommandBufferId);
 }
 

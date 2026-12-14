@@ -212,7 +212,10 @@ static void LatteCP_SleepUntilWork(uint32 wakeSequence, uint64 timeoutNs)
 static void LatteCP_syncAsyncOperations()
 {
 	performanceMonitor.vk.syncReadbacks.begin();
-	LatteTextureReadback_UpdateFinishedTransfers(true);
+	if (GetConfig().vk_drawdone_skip_readback_sync)
+		LatteTextureReadback_StartWithoutWaiting(); // readbacks reach guest memory when the GPU finishes them
+	else
+		LatteTextureReadback_UpdateFinishedTransfers(true);
 	performanceMonitor.vk.syncReadbacks.end();
 	if (GetConfig().vk_drawdone_skip_query_sync)
 	{

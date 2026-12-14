@@ -273,6 +273,8 @@ public:
 	// command buffer synchronization
 	uint64 GetCurrentCommandBufferId() const;
 	bool HasCommandBufferFinished(uint64 commandBufferId) const;
+	uint64 GetProcessedFinishedCommandBufferCount() const { return m_countCommandBufferFinished; }
+	uint32 GetRecordedDrawcallCount() const { return m_recordedDrawcalls; }
 	void WaitCommandBufferFinished(uint64 commandBufferId);
 
 	// resource destruction queue

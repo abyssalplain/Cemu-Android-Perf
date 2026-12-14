@@ -72,6 +72,11 @@ public:
 		m_value++;
 	}
 
+	void increment(uint32 count)
+	{
+		m_value += count;
+	}
+
 	void decrement()
 	{
 		cemu_assert_debug(m_value > 0);
@@ -165,6 +170,15 @@ typedef struct
 		LattePerfStatCounter numSelfDependencyPassSplitsPerFrame;
 		LattePerfStatCounter numBeginRenderpassPerFrame;
 		LattePerfStatCounter numSkippedDrawsPerFrame; // pipeline not ready, drawcall skipped (async compile)
+		// texture readbacks at GX2DrawDone, per frame: copies only started there (the game asked shortly before), readbacks
+		// the GPU had not finished yet (waited for, or left in flight with vk_drawdone_skip_readback_sync), readbacks already
+		// done. For the waited ones: command buffers the GPU still had to finish first, and draws not yet submitted at all
+		LattePerfStatCounter readbackStartedAtDrawDone;
+		LattePerfStatCounter readbackWaited;
+		LattePerfStatCounter readbackLeftInFlight;
+		LattePerfStatCounter readbackReady;
+		LattePerfStatCounter readbackBuffersAhead;
+		LattePerfStatCounter readbackUnsubmittedDraws;
 		LattePerfStatCounter numLinkedPipelineDrawsPerFrame; // drawn with a fast-linked pipeline while the optimized one compiles
 		LattePerfStatCounter numSyncPipelineCompilesPerFrame; // render thread had to wait for a pipeline compile
 		LattePerfStatTimer gpuTime_syncPipelineCompile; // time the render thread spent on those

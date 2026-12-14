@@ -104,7 +104,10 @@ void LatteTextureReadback_UpdateFinishedTransfers(bool forceFinish)
 	if (forceFinish)
 	{
 		// start any delayed transfers
+		const size_t activeBefore = sTextureActiveReadbackQueue.size();
 		LatteTextureReadback_Update(true);
+		for (size_t i = activeBefore; i < sTextureActiveReadbackQueue.size(); i++)
+			performanceMonitor.vk.readbackStartedAtDrawDone.increment();
 	}
 	performanceMonitor.gpuTime_waitForAsync.beginMeasuring();
 	while (!sTextureActiveReadbackQueue.empty())
@@ -114,6 +117,7 @@ void LatteTextureReadback_UpdateFinishedTransfers(bool forceFinish)
 		{
 			if (!readbackInfo->IsFinished())
 			{
+				performanceMonitor.vk.readbackWaited.increment();
 				readbackInfo->waitStartTime = HighResolutionTimer().now().getTick();
 #ifdef LOG_READBACK_TIME
 				if (cemuLog_isLoggingEnabled(LogType::TextureReadback))
@@ -134,6 +138,8 @@ void LatteTextureReadback_UpdateFinishedTransfers(bool forceFinish)
 				break;
 			readbackInfo->waitStartTime = HighResolutionTimer().now().getTick();
 		}
+		if (forceFinish && !readbackInfo->forceFinish)
+			performanceMonitor.vk.readbackReady.increment(); // already done when the game asked
 		// performance testing
 #ifdef LOG_READBACK_TIME
 		if (cemuLog_isLoggingEnabled(LogType::TextureReadback))
@@ -202,4 +208,20 @@ uint32 LatteTextureReadbackInfo::GetReadbackImageSize(LatteTextureView* textureV
 	if (Latte::IsCompressedFormat(textureView->format))
 		height = (height + 3) / 4;
 	return height * rowPitch;
+}
+
+// GX2DrawDone with vk_drawdone_skip_readback_sync: start the copies the game asked for, submit them, write the ones the GPU
+// has already finished, and leave the rest in flight. They reach guest memory when their command buffer finishes
+// (VulkanRenderer::ProcessFinishedCommandBuffers) instead of the game thread waiting for the GPU here
+void LatteTextureReadback_StartWithoutWaiting()
+{
+	const size_t activeBefore = sTextureActiveReadbackQueue.size();
+	LatteTextureReadback_Update(true);
+	for (size_t i = activeBefore; i < sTextureActiveReadbackQueue.size(); i++)
+		performanceMonitor.vk.readbackStartedAtDrawDone.increment();
+	if (!sTextureActiveReadbackQueue.empty())
+		g_renderer->Flush(false);
+	LatteTextureReadback_UpdateFinishedTransfers(false);
+	for (size_t i = 0; i < sTextureActiveReadbackQueue.size(); i++)
+		performanceMonitor.vk.readbackLeftInFlight.increment();
 }

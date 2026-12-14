@@ -75,6 +75,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             initialCheckedState = NativeSettings::getSkipQuerySync,
             onCheckedChanged = NativeSettings::setSkipQuerySync,
         )
+        Toggle(
+            label = tr("Don't wait for texture readbacks (experimental)"),
+            description = tr("Faster when the game waits on the GPU (e.g. BotW). The game sees some GPU results a frame late; may cause glitches."),
+            initialCheckedState = NativeSettings::getSkipReadbackSync,
+            onCheckedChanged = NativeSettings::setSkipReadbackSync,
+        )
         SingleSelection(
             label = tr("VSync"),
             description = tr("Triple buffering: smooth, no waiting. Match emulated display: steady pacing, best at 120 Hz."),

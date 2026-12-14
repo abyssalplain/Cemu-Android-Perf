@@ -4526,8 +4526,16 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	ImGui::Text("Game   drawdone %s  flip %s  ring %s  vsync %s", waitText(pm.vk.gameWait_drawDone).c_str(), waitText(pm.vk.gameWait_flip).c_str(),
 		waitText(pm.vk.gameWait_ringFull).c_str(), waitText(pm.vk.gameWait_vsync).c_str());
 	// what each GX2DrawDone made the render thread wait for
-	ImGui::Text("Sync   readbacks %s  queries %s%s", waitText(pm.vk.syncReadbacks).c_str(), waitText(pm.vk.syncQueries).c_str(),
-		GetConfig().vk_drawdone_skip_query_sync ? " (skipped)" : "");
+	ImGui::Text("Sync   readbacks %s%s  queries %s%s", waitText(pm.vk.syncReadbacks).c_str(), GetConfig().vk_drawdone_skip_readback_sync ? " (not waited)" : "",
+		waitText(pm.vk.syncQueries).c_str(), GetConfig().vk_drawdone_skip_query_sync ? " (skipped)" : "");
+	// readbacks at the game's DrawDone, per frame: copies started there, waited for (or left in flight), already done; and
+	// for the waited ones, command buffers the GPU still had ahead of them and draws that were not even submitted yet
+	{
+		const uint32 waited = pm.vk.readbackWaited.get();
+		ImGui::Text("Readbk started at drawdone %u  waited %u  in flight %u  ready %u  | ahead %u bufs, %u unsubmitted draws",
+			pm.vk.readbackStartedAtDrawDone.get(), waited, pm.vk.readbackLeftInFlight.get(), pm.vk.readbackReady.get(),
+			pm.vk.readbackBuffersAhead.get(), pm.vk.readbackUnsubmittedDraws.get());
+	}
 	// time the GPU spent executing this frame's command buffers, from GPU timestamps
 	// batch: draw groups per command buffer, or "auto" when submitting as the GPU runs low
 	const std::string batchMode = m_submitWhenGpuRunsOut ? std::string("auto") : fmt::format("{}", std::clamp<sint32>(GetConfig().vk_submit_batch, 10, 1000));

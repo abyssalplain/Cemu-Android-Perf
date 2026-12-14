@@ -55,6 +55,12 @@ object NativeSettings {
     @JvmStatic
     external fun setSkipQuerySync(enabled: Boolean)
 
+    @JvmStatic
+    external fun getSkipReadbackSync(): Boolean
+
+    @JvmStatic
+    external fun setSkipReadbackSync(enabled: Boolean)
+
     object VSyncMode {
         // Android has no tearing "off" mode: Off (0) falls back to the same mode as triple buffering (2),
         // so the settings screen offers them as one choice

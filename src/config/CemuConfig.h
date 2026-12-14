@@ -467,6 +467,9 @@ struct CemuConfig
 	// Experimental: at GX2DrawDone, don't wait for occlusion queries to finish on the GPU (texture readbacks still wait).
 	// Removes a GPU round trip per sync; effects that use queries (sun glare, lens flares) may update a frame later
 	ConfigValue<bool> vk_drawdone_skip_query_sync{ false };
+	// GX2DrawDone on Vulkan: don't wait for texture readbacks that are still on the GPU. They are written to guest memory
+	// when the GPU finishes them, so the game may see them a frame late
+	ConfigValue<bool> vk_drawdone_skip_readback_sync{ false };
 	// Create color textures that can be render targets without VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, so the driver can use
 	// framebuffer compression (UBWC on Adreno). A texture later viewed in another format falls back to its own format for
 	// that view and all textures created afterwards are made mutable again. Applies to textures created from then on
