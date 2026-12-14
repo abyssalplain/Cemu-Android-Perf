@@ -470,6 +470,8 @@ struct CemuConfig
 	// GX2DrawDone on Vulkan: don't wait for texture readbacks that are still on the GPU. They are written to guest memory
 	// when the GPU finishes them, so the game may see them a frame late
 	ConfigValue<bool> vk_drawdone_skip_readback_sync{ false };
+	// at each frame, wait for the GPU to finish the frame before the previous one instead of the previous one
+	ConfigValue<bool> vk_two_frames_in_flight{ false };
 	// Create color textures that can be render targets without VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, so the driver can use
 	// framebuffer compression (UBWC on Adreno). A texture later viewed in another format falls back to its own format for
 	// that view and all textures created afterwards are made mutable again. Applies to textures created from then on

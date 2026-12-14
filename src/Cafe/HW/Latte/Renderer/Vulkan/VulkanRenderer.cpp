@@ -2401,15 +2401,46 @@ void VulkanRenderer::gpuTimer_endCommandBuffer()
 void VulkanRenderer::gpuTimer_commandBufferFinished(uint32 index)
 {
 	if (!m_gpuTimer.active[index])
+	{
+		gpuTimeline_commandBufferFinished(index, 0);
 		return;
+	}
 	m_gpuTimer.active[index] = false;
 	uint64 timestamps[2];
-	if (vkGetQueryPoolResults(m_logicalDevice, m_gpuTimer.pool, index * 2, 2, sizeof(timestamps), timestamps, sizeof(uint64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+	if (vkGetQueryPoolResults(m_logicalDevice, m_gpuTimer.pool, index * 2, 2, sizeof(timestamps), timestamps, sizeof(uint64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || timestamps[1] <= timestamps[0])
+	{
+		gpuTimeline_commandBufferFinished(index, 0);
 		return;
-	if (timestamps[1] <= timestamps[0])
-		return;
-	performanceMonitor.vk.gpuBusyNsCurrent += (uint64)((double)(timestamps[1] - timestamps[0]) * (double)m_gpuTimer.periodNs);
+	}
+	const uint64 busyNs = (uint64)((double)(timestamps[1] - timestamps[0]) * (double)m_gpuTimer.periodNs);
+	performanceMonitor.vk.gpuBusyNsCurrent += busyNs;
 	performanceMonitor.vk.gpuBusyCmdBuffersCurrent++;
+	gpuTimeline_commandBufferFinished(index, busyNs);
+}
+
+// Command buffers finish in submission order. For each one, the GPU could start it once it was submitted and the previous
+// one had finished. Time before that with nothing submitted is the GPU waiting for work. Time after that beyond what its
+// timestamps measured is unexplained: the GPU took longer than its own busy time says (work outside the timestamps, clock
+// changes, scheduling), plus the fence watcher's wake-up delay
+void VulkanRenderer::gpuTimeline_commandBufferFinished(uint32 index, uint64 busyNs)
+{
+	const uint64 finishNs = m_gpuTimeline.finishNs[index].load(std::memory_order_relaxed);
+	const uint64 submitNs = m_gpuTimeline.submitNs[index];
+	if (finishNs == 0 || submitNs == 0)
+	{
+		m_gpuTimeline.prevFinishNs = 0; // no fence watcher time for this one, restart the chain
+		return;
+	}
+	if (m_gpuTimeline.prevFinishNs != 0 && busyNs != 0)
+	{
+		const uint64 prevFinishNs = m_gpuTimeline.prevFinishNs;
+		if (submitNs > prevFinishNs)
+			performanceMonitor.vk.gpuNoWorkNsCurrent += submitNs - prevFinishNs;
+		const uint64 canStartNs = std::max(submitNs, prevFinishNs);
+		if (finishNs > canStartNs + busyNs)
+			performanceMonitor.vk.gpuUnexplainedNsCurrent += finishNs - canStartNs - busyNs;
+	}
+	m_gpuTimeline.prevFinishNs = finishNs;
 }
 
 void VulkanRenderer::fenceWatcher_start()
@@ -2470,6 +2501,7 @@ void VulkanRenderer::fenceWatcher_threadFunc()
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			continue;
 		}
+		m_gpuTimeline.finishNs[next % m_cmdBufferFences.size()].store((uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
 		next++;
 		{
 			std::lock_guard lock(m_fenceWatcher.mutex);
@@ -2594,6 +2626,8 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
 	submitInfo.pWaitDstStageMask = semWaitStageMask;
 	submitInfo.pWaitSemaphores = waitSemArray;
 
+	m_gpuTimeline.submitNs[m_commandBufferIndex] = (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	m_gpuTimeline.finishNs[m_commandBufferIndex].store(0, std::memory_order_relaxed);
 	const VkResult result = vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, m_cmdBufferFences[m_commandBufferIndex]);
 	if (result != VK_SUCCESS)
 		UnrecoverableError(fmt::format("failed to submit command buffer. Error {}", result).c_str());
@@ -3547,7 +3581,10 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
 	cemu_assert_debug(m_numSubmittedCmdBuffers > 0);
 
 	// wait for the previous frame to finish rendering
-	WaitCommandBufferFinished(m_commandBufferIDOfPrevFrame);
+	// with vk_two_frames_in_flight wait for the frame before that instead: the render thread can then start the next frame
+	// while the GPU still finishes the previous one, at the cost of about one frame of extra latency
+	WaitCommandBufferFinished(GetConfig().vk_two_frames_in_flight ? m_commandBufferIDOfPrevPrevFrame : m_commandBufferIDOfPrevFrame);
+	m_commandBufferIDOfPrevPrevFrame = m_commandBufferIDOfPrevFrame;
 	m_commandBufferIDOfPrevFrame = currentFrameCmdBufferID;
 
 	chainInfo.WaitAvailableFence();
@@ -4540,6 +4577,9 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	// batch: draw groups per command buffer, or "auto" when submitting as the GPU runs low
 	const std::string batchMode = m_submitWhenGpuRunsOut ? std::string("auto") : fmt::format("{}", std::clamp<sint32>(GetConfig().vk_submit_batch, 10, 1000));
 	ImGui::Text("GPU    busy %.1fms in %u batches (%s)", (double)pm.vk.gpuBusyNsPrevious / 1000000.0, pm.vk.gpuBusyCmdBuffersPrevious, batchMode.c_str());
+	// the rest of the GPU's frame: time with nothing submitted, and time it took beyond its own measured busy time
+	ImGui::Text("GPU    no work %.1fms  unexplained %.1fms  frames in flight %d", (double)pm.vk.gpuNoWorkNsPrevious / 1000000.0,
+		(double)pm.vk.gpuUnexplainedNsPrevious / 1000000.0, GetConfig().vk_two_frames_in_flight ? 2 : 1);
 	if (const uint32 gpuMhz = ReadGpuClockMhz(); gpuMhz > 0)
 		ImGui::Text("GPU    clock %u MHz", gpuMhz);
 	ImGui::Text("Tex    %u of %u reinterpreted, compression %s (%u fallbacks)", pm.vk.numColorTexturesReinterpreted, pm.vk.numColorTexturesCreated,

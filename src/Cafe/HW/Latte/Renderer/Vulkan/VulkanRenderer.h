@@ -718,6 +718,16 @@ private:
 	size_t m_commandBufferIndex = 0; // current buffer being filled
 	size_t m_commandBufferSyncIndex = 0; // latest buffer that finished execution (updated on submit)
 	size_t m_commandBufferIDOfPrevFrame = 0;
+	size_t m_commandBufferIDOfPrevPrevFrame = 0; // with vk_two_frames_in_flight the swap waits for this one instead
+	// GPU timeline for the overlay: when each command buffer was submitted and when the fence watcher saw it finish (CPU
+	// clock, ns). Together with the GPU timestamps this splits the GPU's frame into busy, waiting for work, and unexplained
+	struct
+	{
+		std::array<uint64, kCommandBufferPoolSize> submitNs{};
+		std::array<std::atomic<uint64>, kCommandBufferPoolSize> finishNs{};
+		uint64 prevFinishNs = 0;
+	}m_gpuTimeline;
+	void gpuTimeline_commandBufferFinished(uint32 index, uint64 busyNs);
 	std::array<size_t, kCommandBufferPoolSize> m_cmdBufferUniformRingbufIndices {}; // read index in the uniform ringbuffer after the command buffer finishes
 	std::array<VkFence, kCommandBufferPoolSize> m_cmdBufferFences;
 	std::array<VkCommandBuffer, kCommandBufferPoolSize> m_commandBuffers;

@@ -50,6 +50,10 @@ void LattePerformanceMonitor_frameEnd()
 	performanceMonitor.vk.gpuBusyNsCurrent = 0;
 	performanceMonitor.vk.gpuBusyCmdBuffersPrevious = performanceMonitor.vk.gpuBusyCmdBuffersCurrent;
 	performanceMonitor.vk.gpuBusyCmdBuffersCurrent = 0;
+	performanceMonitor.vk.gpuNoWorkNsPrevious = performanceMonitor.vk.gpuNoWorkNsCurrent;
+	performanceMonitor.vk.gpuNoWorkNsCurrent = 0;
+	performanceMonitor.vk.gpuUnexplainedNsPrevious = performanceMonitor.vk.gpuUnexplainedNsCurrent;
+	performanceMonitor.vk.gpuUnexplainedNsCurrent = 0;
 	performanceMonitor.vk.profileStages = GetConfig().overlay.debug;
 
 	uint32 elapsedTime = GetTickCount() - performanceMonitor.cycle[performanceMonitor.cycleIndex].lastUpdate;

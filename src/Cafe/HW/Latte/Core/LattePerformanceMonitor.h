@@ -227,6 +227,10 @@ typedef struct
 		uint64 gpuBusyNsPrevious;
 		uint32 gpuBusyCmdBuffersCurrent;
 		uint32 gpuBusyCmdBuffersPrevious;
+		uint64 gpuNoWorkNsCurrent;
+		uint64 gpuNoWorkNsPrevious;
+		uint64 gpuUnexplainedNsCurrent;
+		uint64 gpuUnexplainedNsPrevious;
 	}vk;
 
 	// calculated stats (per frame)

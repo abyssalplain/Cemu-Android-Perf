@@ -81,6 +81,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             initialCheckedState = NativeSettings::getSkipReadbackSync,
             onCheckedChanged = NativeSettings::setSkipReadbackSync,
         )
+        Toggle(
+            label = tr("Let the CPU run a frame ahead (experimental)"),
+            description = tr("Can raise FPS when the GPU finishes frames late. Adds about one frame of input delay."),
+            initialCheckedState = NativeSettings::getTwoFramesInFlight,
+            onCheckedChanged = NativeSettings::setTwoFramesInFlight,
+        )
         SingleSelection(
             label = tr("VSync"),
             description = tr("Triple buffering: smooth, no waiting. Match emulated display: steady pacing, best at 120 Hz."),
