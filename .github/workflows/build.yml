@@ -186,8 +186,9 @@ jobs:
             inputs.next_version_minor }}-windows-x64-installer.exe
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
+      fail-fast: false
       matrix:
         arch: [ x86_64, arm64 ]
     steps:
