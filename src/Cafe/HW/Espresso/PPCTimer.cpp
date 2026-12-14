@@ -9,7 +9,14 @@
 #pragma intrinsic(__rdtsc)
 #endif
 
+#if defined(__aarch64__) && defined(__SIZEOF_INT128__)
+#define PPCTIMER_LOCKFREE 1
+#endif
+
 uint64 _rdtscLastMeasure = 0;
+#if PPCTIMER_LOCKFREE
+static uint64 s_lockFreeStartCounter = 0; // counter value when the emulated clock started (PPCTimer_init, PPCTimer_start)
+#endif
 uint64 _rdtscFrequency = 0;
 
 struct uint128_t
@@ -80,14 +87,72 @@ void PPCTimer_init()
 	std::thread t(PPCTimer_initThread);
 	t.detach();
 	_rdtscLastMeasure = __rdtsc();
+#if PPCTIMER_LOCKFREE
+	s_lockFreeStartCounter = _rdtscLastMeasure;
+#endif
 }
 
 uint64 _tickSummary = 0;
+FSpinlock sTimerSpinlock;
+
+#if PPCTIMER_LOCKFREE
+// Lock-free emulated clock for ARM64. The generic counter (cntvct_el0) is the same on every core and never goes backwards,
+// so the emulated time is a pure function of it: ticks = base + (counter - start) * CORE_CLOCK / frequency. The division
+// is replaced by a fixed-point multiply prepared once, which is exact to well under one tick over days of play.
+// The previous version took a global spinlock, a full memory fence and a 128-bit division on every read, and all three
+// emulated cores read the clock often. The state below only changes when the clock starts, when the counter frequency
+// becomes known, and when the timer speed setting (timer shift) changes; readers then see a new, never modified object
+struct PPCTimerLockFreeState
+{
+	uint64 startCounter; // counter value at which baseTicks was the emulated time
+	uint64 baseTicks;
+	uint64 multiplier; // CORE_CLOCK / frequency in fixed point, multiplierShift fractional bits
+	uint32 multiplierShift;
+	uint8 timerShift; // ActiveSettings::GetTimerShiftFactor() this state was made for (3 = normal speed)
+};
+static std::atomic<PPCTimerLockFreeState*> s_lockFreeTimerState{ nullptr };
+
+static inline uint64 PPCTimer_readCounterOrdered()
+{
+	uint64 t;
+	asm volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(t) :: "memory"); // isb: don't read the counter before earlier instructions
+	return t;
+}
+
+static inline uint64 PPCTimer_lockFreeTicksAt(const PPCTimerLockFreeState* s, uint64 counter)
+{
+	uint64 delta = counter > s->startCounter ? counter - s->startCounter : 0;
+	uint64 ticks = (uint64)(((unsigned __int128)delta * s->multiplier) >> s->multiplierShift);
+	// timer scaling, as in the previous version: *8, then shift by the timer speed setting
+	return s->baseTicks + ((ticks << 3ull) >> s->timerShift);
+}
+
+static PPCTimerLockFreeState* PPCTimer_makeLockFreeState(uint64 startCounter, uint64 baseTicks, uint8 timerShift)
+{
+	auto* s = new PPCTimerLockFreeState();
+	s->startCounter = startCounter;
+	s->baseTicks = baseTicks;
+	s->timerShift = timerShift;
+	// most fractional bits for which the multiplier still fits in 63 bits
+	uint32 shift = 0;
+	while (shift < 100 && ((((unsigned __int128)Espresso::CORE_CLOCK << (shift + 1)) / _rdtscFrequency) >> 63) == 0)
+		shift++;
+	s->multiplierShift = shift;
+	s->multiplier = (uint64)(((unsigned __int128)Espresso::CORE_CLOCK << shift) / _rdtscFrequency);
+	return s;
+}
+#endif
 
 void PPCTimer_start()
 {
 	_rdtscLastMeasure = __rdtsc();
 	_tickSummary = 0;
+#if PPCTIMER_LOCKFREE
+	sTimerSpinlock.lock();
+	s_lockFreeStartCounter = _rdtscLastMeasure;
+	s_lockFreeTimerState.store(nullptr, std::memory_order_release); // made again on the next read (old states are kept: readers may still use them)
+	sTimerSpinlock.unlock();
+#endif
 }
 
 uint64 PPCTimer_getRawTsc()
@@ -121,11 +186,30 @@ void PPCTimer_waitForInit()
 	while (!PPCTimer_isReady()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
 
-FSpinlock sTimerSpinlock;
-
 // thread safe
 uint64 PPCTimer_getFromRDTSC()
 {
+#if PPCTIMER_LOCKFREE
+	const uint8 timerShift = ActiveSettings::GetTimerShiftFactor();
+	PPCTimerLockFreeState* state = s_lockFreeTimerState.load(std::memory_order_acquire);
+	if (state && state->timerShift == timerShift) [[likely]]
+		return PPCTimer_lockFreeTicksAt(state, PPCTimer_readCounterOrdered());
+	// first read since the clock started, or the timer speed setting changed: make a new state under the lock.
+	// Until the counter frequency is measured, use the previous code below
+	if (_rdtscFrequency != 0)
+	{
+	sTimerSpinlock.lock();
+	state = s_lockFreeTimerState.load(std::memory_order_acquire);
+	uint64 now = PPCTimer_readCounterOrdered();
+	if (!state)
+		state = PPCTimer_makeLockFreeState(s_lockFreeStartCounter, 0, timerShift);
+	else if (state->timerShift != timerShift)
+		state = PPCTimer_makeLockFreeState(now, PPCTimer_lockFreeTicksAt(state, now), timerShift); // continue from the current time at the new speed
+	s_lockFreeTimerState.store(state, std::memory_order_release);
+	sTimerSpinlock.unlock();
+	return PPCTimer_lockFreeTicksAt(state, now);
+	}
+#endif
 	sTimerSpinlock.lock();
 	_mm_mfence();
 	uint64 rdtscCurrentMeasure = __rdtsc();
