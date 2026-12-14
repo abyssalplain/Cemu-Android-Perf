@@ -2261,7 +2261,7 @@ bool VulkanRenderer::ImguiBegin(bool mainWindow)
 	if (!AcquireNextSwapchainImage(mainWindow))
 		return false;
 
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Other);
 	m_state.currentPipeline = VK_NULL_HANDLE;
 
 	ImGui_ImplVulkan_CreateFontsTexture(m_state.currentCommandBuffer);
@@ -2588,7 +2588,7 @@ void VulkanRenderer::WaitForNextFinishedCommandBuffer()
 
 void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphore waitSemaphore)
 {
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Submit);
 
 	occlusionQuery_notifyEndCommandBuffer();
 
@@ -3695,7 +3695,7 @@ void VulkanRenderer::ClearColorbuffer(bool padView)
 
 void VulkanRenderer::ClearColorImageRaw(VkImage image, uint32 sliceIndex, uint32 mipIndex, const VkClearColorValue& color, VkImageLayout inputLayout, VkImageLayout outputLayout)
 {
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Clear);
 
 	VkImageSubresourceRange subresourceRange{};
 	subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -3765,7 +3765,7 @@ void VulkanRenderer::DrawBackbufferQuad(LatteTextureView* texView, RendererOutpu
 
 	auto& chainInfo = GetChainInfo(!padView);
 	LatteTextureViewVk* texViewVk = (LatteTextureViewVk*)texView;
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Other);
 
 	// barrier for input texture
 	VkMemoryBarrier memoryBarrier{};
@@ -4032,7 +4032,7 @@ VkDescriptorSetInfo::~VkDescriptorSetInfo()
 
 void VulkanRenderer::texture_clearSlice(LatteTexture* hostTexture, sint32 sliceIndex, sint32 mipIndex)
 {
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Clear);
 	auto vkTexture = (LatteTextureVk*)hostTexture;
 	if (vkTexture->isDepth)
 		texture_clearDepthSlice(hostTexture, sliceIndex, mipIndex, true, vkTexture->hasStencil, 0.0f, 0);
@@ -4048,7 +4048,7 @@ void VulkanRenderer::texture_clearColorSlice(LatteTexture* hostTexture, sint32 s
 	auto vkTexture = (LatteTextureVk*)hostTexture;
 	if (GetConfig().vk_fold_clears && !vkTexture->isDepth && vkTexture->dim != Latte::E_DIM::DIM_3D && !vkTexture->IsCompressedFormat())
 	{
-		draw_endRenderPass(false); // the clear happens at this point in the command stream, after anything drawn so far
+		draw_endRenderPass(PassEnd::Clear, false); // the clear happens at this point in the command stream, after anything drawn so far
 		for (auto& p : m_pendingClears)
 		{
 			if (p.texture == vkTexture && p.sliceIndex == sliceIndex && p.mipIndex == mipIndex)
@@ -4085,7 +4085,7 @@ void VulkanRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 s
 	auto vkTexture = (LatteTextureVk*)hostTexture;
 	if (GetConfig().vk_fold_clears && vkTexture->isDepth && vkTexture->dim != Latte::E_DIM::DIM_3D && (clearDepth || clearStencil))
 	{
-		draw_endRenderPass(false);
+		draw_endRenderPass(PassEnd::Clear, false);
 		for (auto& p : m_pendingClears)
 		{
 			if (p.texture == vkTexture && p.sliceIndex == (sint32)sliceIndex && p.mipIndex == mipIndex)
@@ -4122,7 +4122,7 @@ void VulkanRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 s
 void VulkanRenderer::texture_clearDepthSliceNow(LatteTexture* hostTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
 {
 	performanceMonitor.vk.clearsSeparate.increment();
-	draw_endRenderPass(); // vkCmdClearDepthStencilImage must not be inside renderpass
+	draw_endRenderPass(PassEnd::Clear); // vkCmdClearDepthStencilImage must not be inside renderpass
 
 	auto vkTexture = (LatteTextureVk*)hostTexture;
 
@@ -4167,7 +4167,7 @@ void VulkanRenderer::texture_loadSlice(LatteTexture* hostTexture, sint32 width, 
 	auto vkImageObj = vkTexture->GetImageObj();
 	vkImageObj->flagForCurrentCommandBuffer();
 
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Upload);
 
 	VkMemoryRequirements memRequirements;
 	vkGetImageMemoryRequirements(m_logicalDevice, vkImageObj->m_image, &memRequirements);
@@ -4280,7 +4280,7 @@ void VulkanRenderer::texture_copyImageSubData(LatteTexture* src, sint32 srcMip, 
 	LatteTextureVk* srcVk = static_cast<LatteTextureVk*>(src);
 	LatteTextureVk* dstVk = static_cast<LatteTextureVk*>(dst);
 
-	draw_endRenderPass(); // vkCmdCopyImage must be called outside of a renderpass
+	draw_endRenderPass(PassEnd::Copy); // vkCmdCopyImage must be called outside of a renderpass
 
 	VKRObjectTexture* srcVkObj = srcVk->GetImageObj();
 	VKRObjectTexture* dstVkObj = dstVk->GetImageObj();
@@ -4499,7 +4499,7 @@ void VulkanRenderer::bufferCache_init(const sint32 bufferSize)
 
 void VulkanRenderer::bufferCache_upload(uint8* buffer, sint32 size, uint32 bufferOffset)
 {
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Buffer);
 
 	VKRSynchronizedRingAllocator& vkMemAllocator = memoryManager->getStagingAllocator();
 
@@ -4525,7 +4525,7 @@ void VulkanRenderer::bufferCache_upload(uint8* buffer, sint32 size, uint32 buffe
 void VulkanRenderer::bufferCache_copy(uint32 srcOffset, uint32 dstOffset, uint32 size)
 {
 	cemu_assert_debug(!m_useHostMemoryForCache);
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Buffer);
 
 	barrier_sequentializeTransfer();
 
@@ -4543,7 +4543,7 @@ void VulkanRenderer::bufferCache_copy(uint32 srcOffset, uint32 dstOffset, uint32
 
 void VulkanRenderer::bufferCache_copyStreamoutToMainBuffer(uint32 srcOffset, uint32 dstOffset, uint32 size)
 {
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Buffer);
 
 	VkBuffer dstBuffer;
 	if (m_useHostMemoryForCache)
@@ -4673,6 +4673,18 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	}
 	// translator thread over the last second: longest wait of new code before translation started, time spent translating
 	ImGui::Text("Xlate  queue wait max %.1fms  busy %.0fms/s", (double)pm.vk.ppcQueueWaitMaxUsShown / 1000.0, (double)pm.vk.ppcTranslateBusyUsShown / 1000.0);
+	{
+		static_assert((size_t)PassEnd::Count == 10);
+		const uint32 passes = pm.vk.numBeginRenderpassPerFrame.get();
+		ImGui::Text("Passes %u/frame, %.1f draws each, %u empty, %u with 1-2 draws", passes,
+			passes ? (double)pm.vk.passDraws.get() / passes : 0.0, pm.vk.passesEmpty.get(), pm.vk.passesSmall.get());
+		auto r = [&](PassEnd e) { return pm.vk.passEndReasons[(size_t)e].get(); };
+		ImGui::Text("Ended  target %u split %u clear %u upload %u copy %u readbk %u query %u buffer %u submit %u other %u",
+			r(PassEnd::TargetChange), r(PassEnd::SelfDependency), r(PassEnd::Clear), r(PassEnd::Upload), r(PassEnd::Copy),
+			r(PassEnd::Readback), r(PassEnd::Query), r(PassEnd::Buffer), r(PassEnd::Submit), r(PassEnd::Other));
+		ImGui::Text("Tiles  %u attachments loaded+stored (%.1f MPix each way), %u cleared instead of loaded",
+			pm.vk.passAttachments.get(), (double)pm.vk.passAttachmentKPixels.get() / 1000.0, pm.vk.passClearedAttachments.get());
+	}
 	ImGui::Text("Clears folded into pass %u  separate %u%s", pm.vk.clearsFolded.get(), pm.vk.clearsSeparate.get(), GetConfig().vk_fold_clears ? "" : " (folding off)");
 	ImGui::Text("Build  %s", CEMU_CPU_TARGET_NAME);
 	ImGui::Text("Cores  render cpu%d [%s]  game cpu%d [%s]  re-pinned %u", GetCurrentCpuCore(), CoreMaskText(GetCurrentThreadAllowedCoreMask()).c_str(),

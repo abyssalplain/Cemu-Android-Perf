@@ -1262,9 +1262,10 @@ void VulkanRenderer::draw_setRenderPass()
 		}
 		return;
 	}
-	if (overridePassReuse && m_state.activeRenderpassFBO == fboVk)
+	bool isSplit = overridePassReuse && m_state.activeRenderpassFBO == fboVk;
+	if (isSplit)
 		performanceMonitor.vk.numSelfDependencyPassSplitsPerFrame.increment(); // same targets, but the pass is split for a self dependency
-	draw_endRenderPass(false);
+	draw_endRenderPass(isSplit ? PassEnd::SelfDependency : PassEnd::TargetChange, false);
 	// pending clears of this pass's attachments become its load op; the rest are recorded here, before the pass begins
 	std::array<VkClearValue, 9> clearValues{};
 	uint32 clearMask = 0;
@@ -1303,6 +1304,21 @@ void VulkanRenderer::draw_setRenderPass()
 	}
 
 	m_state.activeRenderpassFBO = fboVk;
+	m_state.drawsInRenderPass = 0;
+	{
+		// every attachment is loaded at the start (unless cleared, see clear folding) and stored at the end of the pass
+		uint32 numAttachments = 0;
+		for (sint32 i = 0; i < 8; i++)
+			if (fboVk->colorBuffer[i].texture)
+				numAttachments++;
+		if (fboVk->depthBuffer.texture)
+			numAttachments++;
+		VkExtent2D passExtent = fboVk->GetExtend();
+		uint32 kiloPixels = (uint32)(((uint64)passExtent.width * passExtent.height) / 1000);
+		performanceMonitor.vk.passAttachments.increment(numAttachments);
+		performanceMonitor.vk.passAttachmentKPixels.increment(kiloPixels * numAttachments);
+		performanceMonitor.vk.passClearedAttachments.increment((uint32)std::popcount(clearMask & 0xFFu) + ((clearMask & VKRObjectRenderPass::CLEAR_DEPTH) ? 1 : 0));
+	}
 	occlusionQuery_onRenderPassBegin();
 	if (UseAttachmentFeedbackLoop() && currentSelfDependencyInfo.GetAspectMask() != m_state.feedbackLoopImageAspect)
 	{
@@ -1316,10 +1332,18 @@ void VulkanRenderer::draw_setRenderPass()
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 }
 
-void VulkanRenderer::draw_endRenderPass(bool flushPendingClears)
+void VulkanRenderer::draw_endRenderPass(PassEnd reason, bool flushPendingClears)
 {
 	if (m_state.activeRenderpassFBO)
 	{
+		auto& pm = performanceMonitor.vk;
+		pm.passEndReasons[(size_t)reason].increment();
+		if (m_state.drawsInRenderPass == 0)
+			pm.passesEmpty.increment();
+		else if (m_state.drawsInRenderPass <= 2)
+			pm.passesSmall.increment();
+		pm.passDraws.increment(m_state.drawsInRenderPass);
+		m_state.drawsInRenderPass = 0;
 		occlusionQuery_onRenderPassEnding();
 		if (m_featureControl.deviceExtensions.dynamic_rendering)
 			vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
@@ -1716,6 +1740,7 @@ void VulkanRenderer::draw_execute_first(uint32 baseVertex, uint32 baseInstance, 
 		vkCmdDrawIndexed(m_state.currentCommandBuffer, hostIndexCount, instanceCount, 0, baseVertex, baseInstance);
 	else
 		vkCmdDraw(m_state.currentCommandBuffer, count, instanceCount, baseVertex, baseInstance);
+	m_state.drawsInRenderPass++;
 	LatteStreamout_FinishDrawcall(m_useHostMemoryForCache);
 }
 
@@ -1936,6 +1961,7 @@ void VulkanRenderer::draw_execute_continued(uint32 baseVertex, uint32 baseInstan
 		vkCmdDrawIndexed(m_state.currentCommandBuffer, hostIndexCount, instanceCount, 0, baseVertex, baseInstance);
 	else
 		vkCmdDraw(m_state.currentCommandBuffer, count, instanceCount, baseVertex, baseInstance);
+	m_state.drawsInRenderPass++;
 
 	LatteStreamout_FinishDrawcall(m_useHostMemoryForCache);
 }
@@ -2034,7 +2060,7 @@ void VulkanRenderer::draw_endSequence()
 
 void VulkanRenderer::debug_genericBarrier()
 {
-	draw_endRenderPass();
+	draw_endRenderPass(PassEnd::Other);
 
 	VkMemoryBarrier memoryBarrier{};
 	memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;

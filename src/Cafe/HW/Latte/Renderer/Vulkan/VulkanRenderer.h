@@ -399,6 +399,7 @@ private:
 		// drawcall state
 		PipelineInfo* activePipelineInfo{ nullptr };
 		VkDescriptorSetInfo* activeVertexDS{ nullptr };
+		uint32 drawsInRenderPass{ 0 };
 		VkDescriptorSetInfo* activePixelDS{ nullptr };
 		VkDescriptorSetInfo* activeGeometryDS{ nullptr };
 		bool descriptorSetsChanged{ false };
@@ -581,7 +582,9 @@ private:
 	void draw_updateDepthBias(bool forceUpdate);
 
 	void draw_setRenderPass();
-	void draw_endRenderPass(bool flushPendingClears = true);
+	// why a render pass ended (overlay statistics)
+	enum class PassEnd : uint8 { TargetChange, SelfDependency, Clear, Upload, Copy, Readback, Query, Buffer, Submit, Other, Count };
+	void draw_endRenderPass(PassEnd reason, bool flushPendingClears = true);
 
 	// Clear folding (vk_fold_clears): a full clear of a color or depth slice is not recorded right away but kept pending. If
 	// the next render pass draws into exactly that slice, the pass clears it in tile memory when it begins (load op CLEAR)

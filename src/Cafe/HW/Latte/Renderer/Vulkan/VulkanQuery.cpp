@@ -67,7 +67,7 @@ void LatteQueryObjectVk::beginFragment()
 		m_hasActiveFragment = true;
 		return;
 	}
-	m_rendererVk->draw_endRenderPass();
+	m_rendererVk->draw_endRenderPass(VulkanRenderer::PassEnd::Query);
 
 	handleFinishedFragments();
 	uint32 newQueryIndex = acquireQueryIndex();
@@ -110,7 +110,7 @@ void LatteQueryObjectVk::endFragment()
 		m_hasActiveFragment = false;
 		return;
 	}
-	m_rendererVk->draw_endRenderPass();
+	m_rendererVk->draw_endRenderPass(VulkanRenderer::PassEnd::Query);
 
 	cemu_assert_debug(m_hasActiveFragment);
 	uint32 queryIndex = list_queryFragments.back().queryIndex;

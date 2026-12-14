@@ -55,7 +55,7 @@ void LatteTextureReadbackInfoVk::StartTransfer()
 	}
 
 	const auto renderer = VulkanRenderer::GetInstance();
-	renderer->draw_endRenderPass();
+	renderer->draw_endRenderPass(VulkanRenderer::PassEnd::Readback);
 
 	renderer->barrier_image<VulkanRenderer::ANY_TRANSFER | VulkanRenderer::IMAGE_WRITE, VulkanRenderer::TRANSFER_READ>(baseTexture, region.imageSubresource, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
