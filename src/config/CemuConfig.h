@@ -474,6 +474,8 @@ struct CemuConfig
 	ConfigValue<bool> vk_two_frames_in_flight{ false };
 	// clear images in tile memory at the start of the render pass that draws into them, instead of separately (see VulkanRenderer.h)
 	ConfigValue<bool> vk_fold_clears{ false };
+	// translated PPC functions jump straight to each other instead of through the jump table (read at game start)
+	ConfigValue<bool> cpu_direct_jumps{ false };
 	// Create color textures that can be render targets without VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, so the driver can use
 	// framebuffer compression (UBWC on Adreno). A texture later viewed in another format falls back to its own format for
 	// that view and all textures created afterwards are made mutable again. Applies to textures created from then on

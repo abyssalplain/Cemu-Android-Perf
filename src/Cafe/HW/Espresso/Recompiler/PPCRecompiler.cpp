@@ -7,6 +7,7 @@
 #include "util/containers/RangeStore.h"
 #include "Cafe/OS/libs/coreinit/coreinit_CodeGen.h"
 #include "config/ActiveSettings.h"
+#include "config/CemuConfig.h"
 #include "config/LaunchSettings.h"
 #include "Common/ExceptionHandler/ExceptionHandler.h"
 #include "Common/cpu_features.h"
@@ -384,6 +385,113 @@ bool PPCRecompiler_ApplyIMLPasses(ppcImlGenContext_t& ppcImlGenContext)
 	return true;
 }
 
+bool ppcRecompilerDirectJumps = false;
+
+#if defined(__aarch64__)
+#include <sys/mman.h>
+#include <unistd.h>
+
+// Direct jumps between translated functions (setting "cpuDirectJumps"). A jump to a fixed PPC address normally loads the
+// target's code address from the jump table and branches to it. Each such jump has a patchable branch in front of that
+// lookup (see AArch64GenContext_t::jumpToFixedAddress). While the target is translated and active, the branch goes
+// straight to its code; otherwise it goes to the next instruction, the lookup. All linking and unlinking happens under
+// recompilerSpinlock, at the same points where the jump table changes, so a direct jump always goes where the table
+// would. Replacing one B instruction with another is allowed while other cores execute it (ARMv8 concurrent modification)
+namespace DirectJumps
+{
+	constexpr uint32 BRANCH_TO_NEXT = 0x14000001; // b +4
+	std::unordered_map<MPTR, std::vector<uint32*>> s_sitesByTarget;
+
+	bool isTranslatedCode(PPCREC_JUMP_ENTRY p)
+	{
+		return p != PPCRecompiler_leaveRecompilerCode_unvisited && p != PPCRecompiler_leaveRecompilerCode_visited;
+	}
+
+	bool writeInstruction(uint32* site, uint32 instruction)
+	{
+		if (*site == instruction)
+			return true;
+		// translated code is mapped read+execute. Add write permission (keeping execute, so other cores running this
+		// page are unaffected). The code pages of a function belong to it alone and are never freed
+		static const uintptr_t pageSize = (uintptr_t)sysconf(_SC_PAGESIZE);
+		uintptr_t page = (uintptr_t)site & ~(pageSize - 1);
+		if (mprotect((void*)page, pageSize, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+		{
+			performanceMonitor.vk.ppcDirectJumpsFailed.fetch_add(1, std::memory_order_relaxed);
+			return false;
+		}
+		__atomic_store_n(site, instruction, __ATOMIC_RELEASE);
+		__builtin___clear_cache((char*)site, (char*)(site + 1));
+		return true;
+	}
+
+	void link(uint32* site, void* target)
+	{
+		intptr_t delta = (intptr_t)target - (intptr_t)site;
+		if ((delta & 3) != 0 || delta < -(intptr_t)(128 << 20) || delta >= (intptr_t)(128 << 20))
+		{
+			performanceMonitor.vk.ppcDirectJumpsOutOfRange.fetch_add(1, std::memory_order_relaxed);
+			return; // stays on the lookup
+		}
+		uint32 instruction = 0x14000000 | ((uint32)(delta >> 2) & 0x03FFFFFF);
+		if (*site != instruction && writeInstruction(site, instruction))
+			performanceMonitor.vk.ppcDirectJumpsLinked.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	void unlink(uint32* site)
+	{
+		if (*site != BRANCH_TO_NEXT && writeInstruction(site, BRANCH_TO_NEXT))
+			performanceMonitor.vk.ppcDirectJumpsUnlinked.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	// function became active: link its own jumps to targets that are active, and jumps elsewhere that wait for its entry points
+	void onFunctionActive(PPCRecFunction_t* func)
+	{
+		for (auto& [target, offset] : func->directJumpSites)
+		{
+			uint32* site = (uint32*)((uint8*)func->x86Code + offset);
+			s_sitesByTarget[target].emplace_back(site);
+			PPCREC_JUMP_ENTRY p = ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable[target / 4];
+			if (isTranslatedCode(p))
+				link(site, (void*)p);
+		}
+		for (auto& entry : func->jumpTableEntries)
+		{
+			auto it = s_sitesByTarget.find(entry.ppcAddr);
+			if (it == s_sitesByTarget.end())
+				continue;
+			for (uint32* site : it->second)
+				link(site, entry.hostEntrypoint);
+		}
+	}
+
+	// function is deleted: jumps to its entry points go back to the lookup. Its own jumps are unlinked and forgotten too, so
+	// a thread still running its old code can't reach code that is deleted later
+	void onFunctionDeleted(PPCRecFunction_t* func)
+	{
+		for (auto& entry : func->jumpTableEntries)
+		{
+			auto it = s_sitesByTarget.find(entry.ppcAddr);
+			if (it == s_sitesByTarget.end())
+				continue;
+			for (uint32* site : it->second)
+				unlink(site);
+		}
+		for (auto& [target, offset] : func->directJumpSites)
+		{
+			uint32* site = (uint32*)((uint8*)func->x86Code + offset);
+			unlink(site);
+			auto it = s_sitesByTarget.find(target);
+			if (it == s_sitesByTarget.end())
+				continue;
+			vectorRemoveByValue(it->second, site);
+			if (it->second.empty())
+				s_sitesByTarget.erase(it);
+		}
+	}
+}
+#endif
+
 bool PPCRecompiler_makeRecompiledFunctionActive(uint32 initialEntryPoint, PPCFunctionBoundaryTracker::PPCRange_t& range, PPCRecFunction_t* ppcRecFunc, std::vector<std::pair<MPTR, uint32>>& entryPoints)
 {
 	// update jump table
@@ -443,6 +551,10 @@ bool PPCRecompiler_makeRecompiledFunctionActive(uint32 initialEntryPoint, PPCFun
 	{
 		r.storedRange = s_ppcRecompilerState.functionStorage.storeRange(ppcRecFunc, r.ppcAddress, r.ppcAddress + r.ppcSize);
 	}
+#if defined(__aarch64__)
+	if (ppcRecompilerDirectJumps)
+		DirectJumps::onFunctionActive(ppcRecFunc);
+#endif
 	s_ppcRecompilerState.recompilerSpinlock.unlock();
 	return true;
 }
@@ -633,6 +745,10 @@ extern "C" DLLEXPORT uintptr_t* PPCRecompiler_getJumpTableBase()
 void PPCRecompiler_deleteFunction(PPCRecFunction_t* func)
 {
 	cemu_assert_debug(s_ppcRecompilerState.recompilerSpinlock.is_locked());
+#if defined(__aarch64__)
+	if (ppcRecompilerDirectJumps)
+		DirectJumps::onFunctionDeleted(func);
+#endif
 	// unlink entrypoints from JumpTable
 	for (auto& entrypoint : func->jumpTableEntries)
 	{
@@ -740,6 +856,12 @@ void PPCRecompiler_init()
 		ppcRecompilerInstanceData = nullptr;
 	}
 	cemuLog_logDebug(LogType::Force, "Reserving {}MB for recompiler instance data", (sint32)(sizeof(PPCRecompilerInstanceData_t) / 1024 / 1024));
+#if defined(__aarch64__)
+	// read once per boot: code generated with and without patchable jumps must not be mixed with a changed setting
+	ppcRecompilerDirectJumps = GetConfig().cpu_direct_jumps.GetValue();
+	DirectJumps::s_sitesByTarget.clear();
+	cemuLog_log(LogType::Force, "Recompiler: direct jumps between functions {}", ppcRecompilerDirectJumps ? "on" : "off");
+#endif
 	ppcRecompilerInstanceData = (PPCRecompilerInstanceData_t*)MemMapper::ReserveMemory(nullptr, sizeof(PPCRecompilerInstanceData_t), MemMapper::PAGE_PERMISSION::P_RW);
 	MemMapper::AllocateMemory(&(ppcRecompilerInstanceData->_x64XMM_xorNegateMaskBottom), sizeof(PPCRecompilerInstanceData_t) - offsetof(PPCRecompilerInstanceData_t, _x64XMM_xorNegateMaskBottom), MemMapper::PAGE_PERMISSION::P_RW, true);
 #ifdef ARCH_X86_64

@@ -30,7 +30,12 @@ struct PPCRecFunction_t
 	size_t x86Size;
 	boost::container::small_vector<PPCRecRange, 2> list_ranges; // small vector because a large majority of functions will be 1 or 2 ranges
 	boost::container::small_vector<JumpTableEntry, 2> jumpTableEntries;
+	// direct jump sites (AArch64, see PPCRecompiler_linkDirectJumps): PPC target address and offset of the patchable branch
+	std::vector<std::pair<MPTR, uint32>> directJumpSites;
 };
+
+// set at recompiler init from the config, generated code has patchable direct jumps only while it is on
+extern bool ppcRecompilerDirectJumps;
 
 #include "Cafe/HW/Espresso/Recompiler/IML/IMLInstruction.h"
 #include "Cafe/HW/Espresso/Recompiler/IML/IMLSegment.h"

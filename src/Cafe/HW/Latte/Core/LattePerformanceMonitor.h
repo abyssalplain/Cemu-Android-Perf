@@ -203,6 +203,11 @@ typedef struct
 		// functions the translator finished, and functions it gave up on (they run in the interpreter every time)
 		std::atomic<uint32> ppcFunctionsTranslated{ 0 };
 		std::atomic<uint32> ppcFunctionsFailed{ 0 };
+		// direct jumps between translated functions (totals since boot)
+		std::atomic<uint32> ppcDirectJumpsLinked{ 0 };
+		std::atomic<uint32> ppcDirectJumpsUnlinked{ 0 };
+		std::atomic<uint32> ppcDirectJumpsOutOfRange{ 0 };
+		std::atomic<uint32> ppcDirectJumpsFailed{ 0 };
 		// translator thread: longest wait of new code in the queue before translation started, and time spent translating.
 		// Collected over one second for the overlay
 		std::atomic<uint32> ppcQueueWaitMaxUs{ 0 };

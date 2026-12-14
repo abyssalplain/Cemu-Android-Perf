@@ -174,6 +174,26 @@ struct AArch64GenContext_t : CodeGenerator
 
 	// cold code emitted after the main code
 	std::vector<std::function<void()>> m_coldCode;
+	std::vector<std::pair<MPTR, uint32>> m_directJumpSites; // PPC target, code offset of the patchable branch
+
+	// Jump to a fixed PPC address. With direct jumps on, the first instruction is a branch that initially goes to the next
+	// instruction (the jump table lookup). Once the target is translated, PPCRecompiler_linkDirectJumps patches it into a
+	// direct branch to the target's code; when the target goes away it is patched back
+	void jumpToFixedAddress(uint32 newIP)
+	{
+		uint64 lookupOffset = (uint64)offsetof(PPCRecompilerInstanceData_t, ppcRecompilerDirectJumpTable) + (uint64)newIP * 2ULL;
+		mov(LR.WReg, newIP);
+		if (ppcRecompilerDirectJumps)
+		{
+			Label lookup;
+			m_directJumpSites.emplace_back(newIP, (uint32)getSize());
+			b(lookup);
+			L(lookup);
+		}
+		mov(TEMP_GPR1.XReg, lookupOffset);
+		ldr(TEMP_GPR1.XReg, AdrReg(PPC_REC_INSTANCE_REG, TEMP_GPR1.XReg));
+		br(TEMP_GPR1.XReg);
+	}
 
 	std::map<IMLSegment*, size_t> segmentStarts;
 	void storeSegmentStart(IMLSegment* imlSegment)
@@ -936,22 +956,12 @@ bool AArch64GenContext_t::macro(IMLInstruction* imlInstruction)
 		mov(TEMP_GPR1.WReg, newLR);
 		str(TEMP_GPR1.WReg, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, spr.LR)));
 
-		uint32 newIP = imlInstruction->op_macro.param2;
-		uint64 lookupOffset = (uint64)offsetof(PPCRecompilerInstanceData_t, ppcRecompilerDirectJumpTable) + (uint64)newIP * 2ULL;
-		mov(TEMP_GPR1.XReg, lookupOffset);
-		ldr(TEMP_GPR1.XReg, AdrReg(PPC_REC_INSTANCE_REG, TEMP_GPR1.XReg));
-		mov(LR.WReg, newIP);
-		br(TEMP_GPR1.XReg);
+		jumpToFixedAddress(imlInstruction->op_macro.param2);
 		return true;
 	}
 	else if (imlInstruction->operation == IMLOperation::MACRO_B_FAR)
 	{
-		uint32 newIP = imlInstruction->op_macro.param2;
-		uint64 lookupOffset = (uint64)offsetof(PPCRecompilerInstanceData_t, ppcRecompilerDirectJumpTable) + (uint64)newIP * 2ULL;
-		mov(TEMP_GPR1.XReg, lookupOffset);
-		ldr(TEMP_GPR1.XReg, AdrReg(PPC_REC_INSTANCE_REG, TEMP_GPR1.XReg));
-		mov(LR.WReg, newIP);
-		br(TEMP_GPR1.XReg);
+		jumpToFixedAddress(imlInstruction->op_macro.param2);
 		return true;
 	}
 	else if (imlInstruction->operation == IMLOperation::MACRO_LEAVE)
@@ -1679,6 +1689,7 @@ bool PPCRecompiler_generateAArch64Code(struct PPCRecFunction_t* PPCRecFunction, 
 	// set code
 	PPCRecFunction->x86Code = aarch64GenContext.getCode<void*>();
 	PPCRecFunction->x86Size = aarch64GenContext.getMaxSize();
+	PPCRecFunction->directJumpSites = std::move(aarch64GenContext.m_directJumpSites);
 	// set free disabled to skip freeing the code from the CodeGenerator destructor
 	allocator.setFreeDisabled(true);
 	return true;

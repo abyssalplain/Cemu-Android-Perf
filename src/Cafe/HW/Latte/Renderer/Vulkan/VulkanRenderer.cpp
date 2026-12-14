@@ -1,4 +1,5 @@
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
+#include "Cafe/HW/Espresso/Recompiler/PPCRecompiler.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/LatteTextureVk.h"
 #include "Cafe/HW/Latte/Renderer/Vulkan/RendererShaderVk.h"
@@ -4664,6 +4665,11 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 		const uint64 interp = pm.vk.ppcInterpretedPrevious;
 		ImGui::Text("JIT    interpreted %.2f%% (%.2fM of %.1fM instr)  functions %u, %u failed", instr ? (double)interp * 100.0 / (double)instr : 0.0,
 			(double)interp / 1e6, (double)instr / 1e6, pm.vk.ppcFunctionsTranslated.load(std::memory_order_relaxed), pm.vk.ppcFunctionsFailed.load(std::memory_order_relaxed));
+	if (ppcRecompilerDirectJumps)
+		ImGui::Text("Links  %u direct, %u undone, %u too far, %u failed", pm.vk.ppcDirectJumpsLinked.load(std::memory_order_relaxed), pm.vk.ppcDirectJumpsUnlinked.load(std::memory_order_relaxed),
+			pm.vk.ppcDirectJumpsOutOfRange.load(std::memory_order_relaxed), pm.vk.ppcDirectJumpsFailed.load(std::memory_order_relaxed));
+	else
+		ImGui::Text("Links  off (jump table only)");
 	}
 	// translator thread over the last second: longest wait of new code before translation started, time spent translating
 	ImGui::Text("Xlate  queue wait max %.1fms  busy %.0fms/s", (double)pm.vk.ppcQueueWaitMaxUsShown / 1000.0, (double)pm.vk.ppcTranslateBusyUsShown / 1000.0);

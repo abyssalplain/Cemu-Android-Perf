@@ -93,6 +93,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             initialCheckedState = NativeSettings::getFoldClears,
             onCheckedChanged = NativeSettings::setFoldClears,
         )
+        Toggle(
+            label = tr("CPU: direct jumps between translated code (experimental)"),
+            description = tr("Translated game functions call each other directly instead of through a lookup table. Takes effect at the next game start; turn off if a game crashes or freezes."),
+            initialCheckedState = NativeSettings::getDirectJumps,
+            onCheckedChanged = NativeSettings::setDirectJumps,
+        )
         SingleSelection(
             label = tr("VSync"),
             description = tr("Triple buffering: smooth, no waiting. Match emulated display: steady pacing, best at 120 Hz."),
