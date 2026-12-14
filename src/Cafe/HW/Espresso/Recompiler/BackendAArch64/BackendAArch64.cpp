@@ -1512,8 +1512,8 @@ void AArch64GenContext_t::call_imm(IMLInstruction* imlInstruction)
 // xbyak gets its own mapping somewhere in the address space. Finished functions are therefore copied into one 128MB region,
 // so every jump between them is in range, and the code is packed instead of taking at least one page each. The generated
 // code is position independent (branches inside a function are relative, calls out use absolute addresses), so it can be
-// moved as a whole. Translated code is never freed, so the region only grows; when it is full, functions stay where xbyak
-// put them (their jumps then use the table lookup as before)
+// moved as a whole. Translated code is never freed during a boot, so the region only grows until the next game boot;
+// when it is full, functions stay where xbyak put them (their jumps then use the table lookup as before)
 namespace CodeRegion
 {
 	constexpr size_t REGION_SIZE = 128 * 1024 * 1024;
@@ -1525,7 +1525,15 @@ namespace CodeRegion
 	{
 		std::lock_guard lock{s_mutex};
 		if (s_base)
-			return; // kept across game boots, code of an earlier boot stays where it is
+		{
+			// a new game boot: the previous boot's functions were dropped with the jump table at shutdown and no thread
+			// runs them anymore, so the region starts over. Return its pages to the system until code is written again
+			madvise(s_base, s_used, MADV_DONTNEED);
+			s_used = 0;
+			performanceMonitor.vk.ppcCodeRegionUsedKB.store(0, std::memory_order_relaxed);
+			performanceMonitor.vk.ppcCodeOutsideRegion.store(0, std::memory_order_relaxed);
+			return;
+		}
 		void* p = mmap(nullptr, REGION_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (p == MAP_FAILED)
 		{
