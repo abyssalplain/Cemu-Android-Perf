@@ -87,6 +87,12 @@ fun GraphicsSettingsScreen(navigateBack: () -> Unit, goToCustomDriversSettings: 
             initialCheckedState = NativeSettings::getTwoFramesInFlight,
             onCheckedChanged = NativeSettings::setTwoFramesInFlight,
         )
+        Toggle(
+            label = tr("Clear images inside render passes (experimental)"),
+            description = tr("Saves GPU memory traffic on tile-based GPUs like Adreno. Same picture; turn off if anything looks wrong."),
+            initialCheckedState = NativeSettings::getFoldClears,
+            onCheckedChanged = NativeSettings::setFoldClears,
+        )
         SingleSelection(
             label = tr("VSync"),
             description = tr("Triple buffering: smooth, no waiting. Match emulated display: steady pacing, best at 120 Hz."),

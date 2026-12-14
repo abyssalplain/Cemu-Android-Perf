@@ -190,7 +190,12 @@ public:
 	}
 
 public:
-	VKRObjectRenderPass(AttachmentInfo_t& attachmentInfo, sint32 colorAttachmentCount = Latte::GPU_LIMITS::NUM_COLOR_ATTACHMENTS);
+	// clearMask: attachments whose contents are cleared when the pass begins instead of loaded (bits 0-7 color attachments,
+	// bit 8 depth, bit 9 stencil). Load/store operations don't affect render pass compatibility, so the same framebuffer and
+	// pipelines work with every variant
+	static constexpr uint32 CLEAR_DEPTH = 1u << 8;
+	static constexpr uint32 CLEAR_STENCIL = 1u << 9;
+	VKRObjectRenderPass(AttachmentInfo_t& attachmentInfo, sint32 colorAttachmentCount = Latte::GPU_LIMITS::NUM_COLOR_ATTACHMENTS, uint32 clearMask = 0);
 	~VKRObjectRenderPass() override;
 	VkRenderPass m_renderPass{ VK_NULL_HANDLE };
 	VkFormat m_colorAttachmentFormat[Latte::GPU_LIMITS::NUM_COLOR_ATTACHMENTS];

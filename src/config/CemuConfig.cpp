@@ -149,6 +149,7 @@ XMLConfigParser CemuConfig::Load(XMLConfigParser& parser)
 	vk_drawdone_skip_query_sync = graphic.get("vkDrawDoneSkipQuerySync", vk_drawdone_skip_query_sync);
 	vk_drawdone_skip_readback_sync = graphic.get("vkDrawDoneSkipReadbackSync", vk_drawdone_skip_readback_sync);
 	vk_two_frames_in_flight = graphic.get("vkTwoFramesInFlight", vk_two_frames_in_flight);
+	vk_fold_clears = graphic.get("vkFoldClears", vk_fold_clears);
 	vk_framebuffer_compression = graphic.get("vkFramebufferCompression", vk_framebuffer_compression);
 	vk_accurate_barriers = graphic.get("vkAccurateBarriers", true); // this used to be "VulkanAccurateBarriers" but because we changed the default to true in 1.27.1 the option name had to be changed
 #ifdef ENABLE_METAL
@@ -395,6 +396,7 @@ XMLConfigParser CemuConfig::Save(XMLConfigParser& parser)
 	graphic.set("vkDrawDoneSkipQuerySync", vk_drawdone_skip_query_sync.GetValue());
 	graphic.set("vkDrawDoneSkipReadbackSync", vk_drawdone_skip_readback_sync.GetValue());
 	graphic.set("vkTwoFramesInFlight", vk_two_frames_in_flight.GetValue());
+	graphic.set("vkFoldClears", vk_fold_clears.GetValue());
 	graphic.set("vkFramebufferCompression", vk_framebuffer_compression.GetValue());
 	graphic.set("vkAccurateBarriers", vk_accurate_barriers);
 

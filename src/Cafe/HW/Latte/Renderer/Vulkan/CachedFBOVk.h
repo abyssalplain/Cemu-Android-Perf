@@ -28,6 +28,10 @@ public:
 		return m_vkrObjRenderPass;
 	}
 
+	// variant of the render pass that clears the attachments in clearMask when it begins (see VKRObjectRenderPass)
+	VKRObjectRenderPass* GetClearRenderPassObj(uint32 clearMask);
+	sint32 GetAttachmentIndex(sint32 colorIndex) const; // colorIndex -1 = depth
+
 	// for KHR_dynamic_rendering
 	VkRenderingInfoKHR* GetRenderingInfo()
 	{
@@ -78,6 +82,8 @@ public:
 private:
 
 	void CreateRenderPass();
+	void BuildAttachmentInfo(VKRObjectRenderPass::AttachmentInfo_t& attachmentInfo);
+	std::vector<std::pair<uint32, VKRObjectRenderPass*>> m_clearRenderPasses;
 	void CreateFramebuffer();
 
 	void InitDynamicRenderingData();

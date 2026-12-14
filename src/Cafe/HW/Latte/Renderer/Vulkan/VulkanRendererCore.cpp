@@ -1264,7 +1264,12 @@ void VulkanRenderer::draw_setRenderPass()
 	}
 	if (overridePassReuse && m_state.activeRenderpassFBO == fboVk)
 		performanceMonitor.vk.numSelfDependencyPassSplitsPerFrame.increment(); // same targets, but the pass is split for a self dependency
-	draw_endRenderPass();
+	draw_endRenderPass(false);
+	// pending clears of this pass's attachments become its load op; the rest are recorded here, before the pass begins
+	std::array<VkClearValue, 9> clearValues{};
+	uint32 clearMask = 0;
+	if (!m_pendingClears.empty())
+		clearMask = clears_takeForRenderPass(fboVk, clearValues);
 	if (m_state.descriptorSetsChanged)
 		sync_inputTexturesChanged();
 
@@ -1277,6 +1282,12 @@ void VulkanRenderer::draw_setRenderPass()
 	else
 	{
 		VkRenderPass renderPass = vkObjRenderPass->m_renderPass;
+		if (clearMask)
+		{
+			VKRObjectRenderPass* clearPassObj = fboVk->GetClearRenderPassObj(clearMask);
+			clearPassObj->flagForCurrentCommandBuffer();
+			renderPass = clearPassObj->m_renderPass;
+		}
 		VkFramebuffer framebuffer = vkObjFramebuffer->m_frameBuffer;
 		VkExtent2D extend = fboVk->GetExtend();
 
@@ -1286,7 +1297,8 @@ void VulkanRenderer::draw_setRenderPass()
 		renderPassInfo.framebuffer = framebuffer;
 		renderPassInfo.renderArea.offset = { 0, 0 };
 		renderPassInfo.renderArea.extent = extend;
-		renderPassInfo.clearValueCount = 0;
+		renderPassInfo.clearValueCount = clearMask ? (uint32)clearValues.size() : 0;
+		renderPassInfo.pClearValues = clearMask ? clearValues.data() : nullptr;
 		vkCmdBeginRenderPass(m_state.currentCommandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 	}
 
@@ -1304,18 +1316,22 @@ void VulkanRenderer::draw_setRenderPass()
 	performanceMonitor.vk.numBeginRenderpassPerFrame.increment();
 }
 
-void VulkanRenderer::draw_endRenderPass()
+void VulkanRenderer::draw_endRenderPass(bool flushPendingClears)
 {
-	if (!m_state.activeRenderpassFBO)
-		return;
-	occlusionQuery_onRenderPassEnding();
-	if (m_featureControl.deviceExtensions.dynamic_rendering)
-		vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
-	else
-		vkCmdEndRenderPass(m_state.currentCommandBuffer);
-	sync_RenderPassStoreTextures(m_state.activeRenderpassFBO);
-	m_state.activeRenderpassFBO = nullptr;
-	occlusionQuery_onRenderPassEnded();
+	if (m_state.activeRenderpassFBO)
+	{
+		occlusionQuery_onRenderPassEnding();
+		if (m_featureControl.deviceExtensions.dynamic_rendering)
+			vkCmdEndRenderingKHR(m_state.currentCommandBuffer);
+		else
+			vkCmdEndRenderPass(m_state.currentCommandBuffer);
+		sync_RenderPassStoreTextures(m_state.activeRenderpassFBO);
+		m_state.activeRenderpassFBO = nullptr;
+		occlusionQuery_onRenderPassEnded();
+	}
+	// whatever comes next is not a render pass that could take the pending clears (copies, uploads, readbacks, submits...)
+	if (flushPendingClears && !m_pendingClears.empty())
+		clears_flushPending();
 }
 
 // Defined in the Common renderer

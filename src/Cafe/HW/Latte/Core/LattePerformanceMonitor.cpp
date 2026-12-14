@@ -161,6 +161,8 @@ void LattePerformanceMonitor_frameBegin()
 	performanceMonitor.vk.numBeginRenderpassPerFrame.reset();
 	performanceMonitor.vk.numSkippedDrawsPerFrame.reset();
 	performanceMonitor.vk.readbackStartedAtDrawDone.reset();
+	performanceMonitor.vk.clearsFolded.reset();
+	performanceMonitor.vk.clearsSeparate.reset();
 	performanceMonitor.vk.readbackWaited.reset();
 	performanceMonitor.vk.readbackLeftInFlight.reset();
 	performanceMonitor.vk.readbackReady.reset();

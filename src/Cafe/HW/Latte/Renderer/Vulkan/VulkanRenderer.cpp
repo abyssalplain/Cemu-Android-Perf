@@ -4048,6 +4048,33 @@ void VulkanRenderer::texture_clearSlice(LatteTexture* hostTexture, sint32 sliceI
 void VulkanRenderer::texture_clearColorSlice(LatteTexture* hostTexture, sint32 sliceIndex, sint32 mipIndex, float r, float g, float b, float a)
 {
 	auto vkTexture = (LatteTextureVk*)hostTexture;
+	if (GetConfig().vk_fold_clears && !vkTexture->isDepth && vkTexture->dim != Latte::E_DIM::DIM_3D && !vkTexture->IsCompressedFormat())
+	{
+		draw_endRenderPass(false); // the clear happens at this point in the command stream, after anything drawn so far
+		for (auto& p : m_pendingClears)
+		{
+			if (p.texture == vkTexture && p.sliceIndex == sliceIndex && p.mipIndex == mipIndex)
+			{
+				p.value.color = { r, g, b, a };
+				return;
+			}
+		}
+		PendingClear p{};
+		p.texture = vkTexture;
+		p.sliceIndex = sliceIndex;
+		p.mipIndex = mipIndex;
+		p.isDepth = false;
+		p.value.color = { r, g, b, a };
+		m_pendingClears.emplace_back(p);
+		return;
+	}
+	texture_clearColorSliceNow(hostTexture, sliceIndex, mipIndex, r, g, b, a);
+}
+
+void VulkanRenderer::texture_clearColorSliceNow(LatteTexture* hostTexture, sint32 sliceIndex, sint32 mipIndex, float r, float g, float b, float a)
+{
+	performanceMonitor.vk.clearsSeparate.increment();
+	auto vkTexture = (LatteTextureVk*)hostTexture;
 	if(vkTexture->dim == Latte::E_DIM::DIM_3D)
 	{
 		cemu_assert_unimplemented();
@@ -4057,6 +4084,46 @@ void VulkanRenderer::texture_clearColorSlice(LatteTexture* hostTexture, sint32 s
 
 void VulkanRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
 {
+	auto vkTexture = (LatteTextureVk*)hostTexture;
+	if (GetConfig().vk_fold_clears && vkTexture->isDepth && vkTexture->dim != Latte::E_DIM::DIM_3D && (clearDepth || clearStencil))
+	{
+		draw_endRenderPass(false);
+		for (auto& p : m_pendingClears)
+		{
+			if (p.texture == vkTexture && p.sliceIndex == (sint32)sliceIndex && p.mipIndex == mipIndex)
+			{
+				// a later clear of the same slice: it overrides the aspects it clears, the others keep the earlier clear
+				if (clearDepth)
+				{
+					p.clearDepth = true;
+					p.value.depthStencil.depth = depthValue;
+				}
+				if (clearStencil)
+				{
+					p.clearStencil = true;
+					p.value.depthStencil.stencil = stencilValue;
+				}
+				return;
+			}
+		}
+		PendingClear p{};
+		p.texture = vkTexture;
+		p.sliceIndex = (sint32)sliceIndex;
+		p.mipIndex = mipIndex;
+		p.isDepth = true;
+		p.clearDepth = clearDepth;
+		p.clearStencil = clearStencil;
+		p.value.depthStencil.depth = depthValue;
+		p.value.depthStencil.stencil = stencilValue;
+		m_pendingClears.emplace_back(p);
+		return;
+	}
+	texture_clearDepthSliceNow(hostTexture, sliceIndex, mipIndex, clearDepth, clearStencil, depthValue, stencilValue);
+}
+
+void VulkanRenderer::texture_clearDepthSliceNow(LatteTexture* hostTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
+{
+	performanceMonitor.vk.clearsSeparate.increment();
 	draw_endRenderPass(); // vkCmdClearDepthStencilImage must not be inside renderpass
 
 	auto vkTexture = (LatteTextureVk*)hostTexture;
@@ -4600,6 +4667,7 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	}
 	// translator thread over the last second: longest wait of new code before translation started, time spent translating
 	ImGui::Text("Xlate  queue wait max %.1fms  busy %.0fms/s", (double)pm.vk.ppcQueueWaitMaxUsShown / 1000.0, (double)pm.vk.ppcTranslateBusyUsShown / 1000.0);
+	ImGui::Text("Clears folded into pass %u  separate %u%s", pm.vk.clearsFolded.get(), pm.vk.clearsSeparate.get(), GetConfig().vk_fold_clears ? "" : " (folding off)");
 	ImGui::Text("Build  %s", CEMU_CPU_TARGET_NAME);
 	ImGui::Text("Cores  render cpu%d [%s]  game cpu%d [%s]  re-pinned %u", GetCurrentCpuCore(), CoreMaskText(GetCurrentThreadAllowedCoreMask()).c_str(),
 		pm.vk.gameThreadCpu.load(std::memory_order_relaxed), CoreMaskText(pm.vk.gameThreadAllowedCores.load(std::memory_order_relaxed)).c_str(), GetRepinCount());
@@ -4812,7 +4880,7 @@ void VKRObjectSampler::DestroyCache()
 	s_samplerCache.clear();
 }
 
-VKRObjectRenderPass::VKRObjectRenderPass(AttachmentInfo_t& attachmentInfo, sint32 colorAttachmentCount)
+VKRObjectRenderPass::VKRObjectRenderPass(AttachmentInfo_t& attachmentInfo, sint32 colorAttachmentCount, uint32 clearMask)
 {
 	VulkanRenderer* vkRenderer = VulkanRenderer::GetInstance();
 	bool useAttachmentFeedbackLoop = vkRenderer->UseAttachmentFeedbackLoop();
@@ -4856,7 +4924,7 @@ VKRObjectRenderPass::VKRObjectRenderPass(AttachmentInfo_t& attachmentInfo, sint3
 		VkAttachmentDescription entry{};
 		entry.format = attachmentInfo.colorAttachment[i].format;
 		entry.samples = VK_SAMPLE_COUNT_1_BIT;
-		entry.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		entry.loadOp = (clearMask & (1u << i)) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 		entry.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		entry.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 		entry.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -4884,11 +4952,11 @@ VKRObjectRenderPass::VKRObjectRenderPass(AttachmentInfo_t& attachmentInfo, sint3
 		VkAttachmentDescription entry{};
 		entry.format = attachmentInfo.depthAttachment.format;
 		entry.samples = VK_SAMPLE_COUNT_1_BIT;
-		entry.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		entry.loadOp = (clearMask & CLEAR_DEPTH) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 		entry.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		if (attachmentInfo.depthAttachment.hasStencil)
 		{
-			entry.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			entry.stencilLoadOp = (clearMask & CLEAR_STENCIL) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 			entry.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
 		}
 		else
@@ -5056,4 +5124,102 @@ VKRObjectDescriptorSet::~VKRObjectDescriptorSet()
 	auto vkr = VulkanRenderer::GetInstance();
 	vkFreeDescriptorSets(vkr->GetLogicalDevice(), vkr->GetDescriptorPool(), 1, &descriptorSet);
 	performanceMonitor.vk.numDescriptorSets.decrement();
+}
+
+void VulkanRenderer::clears_flushPending()
+{
+	// take the list first: the clears below end the render pass themselves, which must not flush again
+	std::vector<PendingClear> pending;
+	pending.swap(m_pendingClears);
+	for (auto& p : pending)
+	{
+		if (p.isDepth)
+			texture_clearDepthSliceNow(p.texture, (uint32)p.sliceIndex, p.mipIndex, p.clearDepth, p.clearStencil, p.value.depthStencil.depth, p.value.depthStencil.stencil);
+		else
+			texture_clearColorSliceNow(p.texture, p.sliceIndex, p.mipIndex, p.value.color.float32[0], p.value.color.float32[1], p.value.color.float32[2], p.value.color.float32[3]);
+	}
+}
+
+// Called right before a render pass begins (no pass active). Pending clears of a slice the pass draws into, covering all of
+// it, become load op CLEAR of that attachment. All others, and any of a texture this draw also samples, are recorded now
+uint32 VulkanRenderer::clears_takeForRenderPass(CachedFBOVk* fboVk, std::array<VkClearValue, 9>& clearValues)
+{
+	std::vector<PendingClear> pending;
+	pending.swap(m_pendingClears);
+	uint32 clearMask = 0;
+	VkExtent2D extent = fboVk->GetExtend();
+	auto isSampled = [&](LatteTextureVk* texture) {
+		for (VkDescriptorSetInfo* ds : { m_state.activeVertexDS, m_state.activeGeometryDS, m_state.activePixelDS })
+		{
+			if (!ds)
+				continue;
+			for (auto* view : ds->list_referencedViews)
+				if (view->baseTexture == texture)
+					return true;
+		}
+		return false;
+	};
+	auto coversView = [&](PendingClear& p, LatteTextureView* view) {
+		if (!view || view->baseTexture != p.texture || view->firstMip != p.mipIndex || view->firstSlice != p.sliceIndex || view->numSlice != 1)
+			return false;
+		if (view->dim == Latte::E_DIM::DIM_3D)
+			return false;
+		if (!p.isDepth && view->format != p.texture->format)
+			return false; // reinterpreted view: the clear value would be read in another format
+		sint32 w, h;
+		p.texture->GetEffectiveSize(w, h, p.mipIndex);
+		return (uint32)w == extent.width && (uint32)h == extent.height; // the pass must cover the whole slice
+	};
+	for (auto& p : pending)
+	{
+		bool folded = false;
+		if (!m_featureControl.deviceExtensions.dynamic_rendering && !isSampled(p.texture))
+		{
+			if (p.isDepth)
+			{
+				if (coversView(p, fboVk->depthBuffer.texture))
+				{
+					sint32 index = fboVk->GetAttachmentIndex(-1);
+					if (index >= 0)
+					{
+						if (p.clearDepth)
+							clearMask |= VKRObjectRenderPass::CLEAR_DEPTH;
+						if (p.clearStencil && p.texture->hasStencil)
+							clearMask |= VKRObjectRenderPass::CLEAR_STENCIL;
+						clearValues[index].depthStencil = p.value.depthStencil;
+						folded = true;
+					}
+				}
+			}
+			else
+			{
+				for (sint32 i = 0; i < 8; i++)
+				{
+					if (!coversView(p, fboVk->colorBuffer[i].texture))
+						continue;
+					sint32 index = fboVk->GetAttachmentIndex(i);
+					if (index < 0)
+						continue;
+					clearMask |= 1u << i;
+					clearValues[index].color = p.value.color;
+					folded = true;
+				}
+			}
+		}
+		if (folded)
+		{
+			performanceMonitor.vk.clearsFolded.increment();
+			continue;
+		}
+		if (p.isDepth)
+			texture_clearDepthSliceNow(p.texture, (uint32)p.sliceIndex, p.mipIndex, p.clearDepth, p.clearStencil, p.value.depthStencil.depth, p.value.depthStencil.stencil);
+		else
+			texture_clearColorSliceNow(p.texture, p.sliceIndex, p.mipIndex, p.value.color.float32[0], p.value.color.float32[1], p.value.color.float32[2], p.value.color.float32[3]);
+	}
+	return clearMask;
+}
+
+void VulkanRenderer::clears_notifyTextureRelease(LatteTextureVk* texture)
+{
+	std::erase_if(m_pendingClears, [texture](const PendingClear& p) { return p.texture == texture; });
 }

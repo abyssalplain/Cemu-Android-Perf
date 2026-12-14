@@ -67,6 +67,12 @@ object NativeSettings {
     @JvmStatic
     external fun setTwoFramesInFlight(enabled: Boolean)
 
+    @JvmStatic
+    external fun getFoldClears(): Boolean
+
+    @JvmStatic
+    external fun setFoldClears(enabled: Boolean)
+
     object VSyncMode {
         // Android has no tearing "off" mode: Off (0) falls back to the same mode as triple buffering (2),
         // so the settings screen offers them as one choice
