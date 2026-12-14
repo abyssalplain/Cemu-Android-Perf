@@ -400,6 +400,8 @@ private:
 		PipelineInfo* activePipelineInfo{ nullptr };
 		VkDescriptorSetInfo* activeVertexDS{ nullptr };
 		uint32 drawsInRenderPass{ 0 };
+		class CachedFBOVk* lastEndedRenderpassFBO{ nullptr }; // for counting passes that resume the same targets
+		bool lastPassEndWasForced{ false };
 		VkDescriptorSetInfo* activePixelDS{ nullptr };
 		VkDescriptorSetInfo* activeGeometryDS{ nullptr };
 		bool descriptorSetsChanged{ false };
@@ -583,7 +585,7 @@ private:
 
 	void draw_setRenderPass();
 	// why a render pass ended (overlay statistics)
-	enum class PassEnd : uint8 { TargetChange, SelfDependency, Clear, Upload, Copy, Readback, Query, Buffer, Submit, Other, Count };
+	enum class PassEnd : uint8 { TargetChange, SelfDependency, Clear, Upload, CopyImage, CopyDraw, Readback, Query, BufferUpload, BufferCopy, BufferStreamout, Submit, Other, Count };
 	void draw_endRenderPass(PassEnd reason, bool flushPendingClears = true);
 
 	// Clear folding (vk_fold_clears): a full clear of a color or depth slice is not recorded right away but kept pending. If

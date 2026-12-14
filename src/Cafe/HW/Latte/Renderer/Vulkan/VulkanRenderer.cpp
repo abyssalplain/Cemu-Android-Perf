@@ -4280,7 +4280,7 @@ void VulkanRenderer::texture_copyImageSubData(LatteTexture* src, sint32 srcMip, 
 	LatteTextureVk* srcVk = static_cast<LatteTextureVk*>(src);
 	LatteTextureVk* dstVk = static_cast<LatteTextureVk*>(dst);
 
-	draw_endRenderPass(PassEnd::Copy); // vkCmdCopyImage must be called outside of a renderpass
+	draw_endRenderPass(PassEnd::CopyImage); // vkCmdCopyImage must be called outside of a renderpass
 
 	VKRObjectTexture* srcVkObj = srcVk->GetImageObj();
 	VKRObjectTexture* dstVkObj = dstVk->GetImageObj();
@@ -4499,7 +4499,8 @@ void VulkanRenderer::bufferCache_init(const sint32 bufferSize)
 
 void VulkanRenderer::bufferCache_upload(uint8* buffer, sint32 size, uint32 bufferOffset)
 {
-	draw_endRenderPass(PassEnd::Buffer);
+	draw_endRenderPass(PassEnd::BufferUpload);
+	performanceMonitor.vk.bufferUploadBytes.increment((uint32)size);
 
 	VKRSynchronizedRingAllocator& vkMemAllocator = memoryManager->getStagingAllocator();
 
@@ -4525,7 +4526,7 @@ void VulkanRenderer::bufferCache_upload(uint8* buffer, sint32 size, uint32 buffe
 void VulkanRenderer::bufferCache_copy(uint32 srcOffset, uint32 dstOffset, uint32 size)
 {
 	cemu_assert_debug(!m_useHostMemoryForCache);
-	draw_endRenderPass(PassEnd::Buffer);
+	draw_endRenderPass(PassEnd::BufferCopy);
 
 	barrier_sequentializeTransfer();
 
@@ -4543,7 +4544,7 @@ void VulkanRenderer::bufferCache_copy(uint32 srcOffset, uint32 dstOffset, uint32
 
 void VulkanRenderer::bufferCache_copyStreamoutToMainBuffer(uint32 srcOffset, uint32 dstOffset, uint32 size)
 {
-	draw_endRenderPass(PassEnd::Buffer);
+	draw_endRenderPass(PassEnd::BufferStreamout);
 
 	VkBuffer dstBuffer;
 	if (m_useHostMemoryForCache)
@@ -4674,14 +4675,18 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 	// translator thread over the last second: longest wait of new code before translation started, time spent translating
 	ImGui::Text("Xlate  queue wait max %.1fms  busy %.0fms/s", (double)pm.vk.ppcQueueWaitMaxUsShown / 1000.0, (double)pm.vk.ppcTranslateBusyUsShown / 1000.0);
 	{
-		static_assert((size_t)PassEnd::Count == 10);
+		static_assert((size_t)PassEnd::Count == 13);
 		const uint32 passes = pm.vk.numBeginRenderpassPerFrame.get();
 		ImGui::Text("Passes %u/frame, %.1f draws each, %u empty, %u with 1-2 draws", passes,
 			passes ? (double)pm.vk.passDraws.get() / passes : 0.0, pm.vk.passesEmpty.get(), pm.vk.passesSmall.get());
 		auto r = [&](PassEnd e) { return pm.vk.passEndReasons[(size_t)e].get(); };
-		ImGui::Text("Ended  target %u split %u clear %u upload %u copy %u readbk %u query %u buffer %u submit %u other %u",
-			r(PassEnd::TargetChange), r(PassEnd::SelfDependency), r(PassEnd::Clear), r(PassEnd::Upload), r(PassEnd::Copy),
-			r(PassEnd::Readback), r(PassEnd::Query), r(PassEnd::Buffer), r(PassEnd::Submit), r(PassEnd::Other));
+		ImGui::Text("Ended  target %u split %u clear %u upload %u readbk %u query %u submit %u other %u",
+			r(PassEnd::TargetChange), r(PassEnd::SelfDependency), r(PassEnd::Clear), r(PassEnd::Upload),
+			r(PassEnd::Readback), r(PassEnd::Query), r(PassEnd::Submit), r(PassEnd::Other));
+		ImGui::Text("Ended  copy: image %u, as draw %u (+%u own passes) | buffer: upload %u (%.0fKB), copy %u, streamout %u",
+			r(PassEnd::CopyImage), r(PassEnd::CopyDraw), pm.vk.copyDrawPasses.get(), r(PassEnd::BufferUpload),
+			(double)pm.vk.bufferUploadBytes.get() / 1024.0, r(PassEnd::BufferCopy), r(PassEnd::BufferStreamout));
+		ImGui::Text("Passes resumed on the same targets after a forced end: %u", pm.vk.passesResumedSameTargets.get());
 		ImGui::Text("Tiles  %u attachments loaded+stored (%.1f MPix each way), %u cleared instead of loaded",
 			pm.vk.passAttachments.get(), (double)pm.vk.passAttachmentKPixels.get() / 1000.0, pm.vk.passClearedAttachments.get());
 	}

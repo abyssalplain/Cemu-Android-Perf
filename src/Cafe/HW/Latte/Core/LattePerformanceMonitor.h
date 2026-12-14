@@ -175,7 +175,10 @@ typedef struct
 		// done. For the waited ones: command buffers the GPU still had to finish first, and draws not yet submitted at all
 		// image clears per frame: folded into the next render pass (load op CLEAR) or done as a separate operation
 		// render passes per frame: why they ended (VulkanRenderer::PassEnd order), size, attachment load/store traffic
-		LattePerfStatCounter passEndReasons[10];
+		LattePerfStatCounter passEndReasons[13];
+		LattePerfStatCounter passesResumedSameTargets;
+		LattePerfStatCounter copyDrawPasses;
+		LattePerfStatCounter bufferUploadBytes;
 		LattePerfStatCounter passesEmpty;
 		LattePerfStatCounter passesSmall;
 		LattePerfStatCounter passDraws;

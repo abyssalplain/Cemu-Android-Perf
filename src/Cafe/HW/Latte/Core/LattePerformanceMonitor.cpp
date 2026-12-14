@@ -166,6 +166,9 @@ void LattePerformanceMonitor_frameBegin()
 	for (auto& c : performanceMonitor.vk.passEndReasons)
 		c.reset();
 	performanceMonitor.vk.passesEmpty.reset();
+	performanceMonitor.vk.passesResumedSameTargets.reset();
+	performanceMonitor.vk.copyDrawPasses.reset();
+	performanceMonitor.vk.bufferUploadBytes.reset();
 	performanceMonitor.vk.passesSmall.reset();
 	performanceMonitor.vk.passDraws.reset();
 	performanceMonitor.vk.passAttachments.reset();

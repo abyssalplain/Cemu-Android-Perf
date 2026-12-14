@@ -1303,6 +1303,10 @@ void VulkanRenderer::draw_setRenderPass()
 		vkCmdBeginRenderPass(m_state.currentCommandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 	}
 
+	// a pass on the same targets right after a pass that something else forced to end: the split itself is the cost
+	if (m_state.lastPassEndWasForced && m_state.lastEndedRenderpassFBO == fboVk)
+		performanceMonitor.vk.passesResumedSameTargets.increment();
+	m_state.lastPassEndWasForced = false;
 	m_state.activeRenderpassFBO = fboVk;
 	m_state.drawsInRenderPass = 0;
 	{
@@ -1338,6 +1342,8 @@ void VulkanRenderer::draw_endRenderPass(PassEnd reason, bool flushPendingClears)
 	{
 		auto& pm = performanceMonitor.vk;
 		pm.passEndReasons[(size_t)reason].increment();
+		m_state.lastEndedRenderpassFBO = m_state.activeRenderpassFBO;
+		m_state.lastPassEndWasForced = reason != PassEnd::TargetChange && reason != PassEnd::SelfDependency;
 		if (m_state.drawsInRenderPass == 0)
 			pm.passesEmpty.increment();
 		else if (m_state.drawsInRenderPass <= 2)
