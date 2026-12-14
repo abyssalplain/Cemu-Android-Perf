@@ -4538,6 +4538,19 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 		LatteTextureVk_UseCompressibleRenderTargets() ? "on" : "off", pm.vk.numCompressionFallbacks);
 	// core each thread is running on now, then [cores it may use right now]. Re-pinned: how often the system had reset a
 	// pinned thread's cores and they were set again
+	// draws reading the image they draw into: whether the feedback loop extensions are on, then per frame the barriers kept
+	// inside the render pass, the barriers skipped because the game did not ask to see its writes, and passes split instead
+	ImGui::Text("Loop   feedback ext %s  in-pass %u  skipped %u  splits %u", UseAttachmentFeedbackLoop() ? "on" : "off",
+		pm.vk.numFeedbackBarriersInPassPerFrame.get(), pm.vk.numFeedbackBarriersSkippedPerFrame.get(), pm.vk.numSelfDependencyPassSplitsPerFrame.get());
+	// emulated CPU: share of Wii U instructions run in the slow interpreter last frame, and functions the translator
+	// finished or gave up on since boot (given-up functions are interpreted every time)
+	{
+		const uint64 instr = pm.vk.ppcInstructionsPrevious;
+		const uint64 interp = pm.vk.ppcInterpretedPrevious;
+		ImGui::Text("JIT    interpreted %.2f%% (%.2fM of %.1fM instr)  functions %u, %u failed", instr ? (double)interp * 100.0 / (double)instr : 0.0,
+			(double)interp / 1e6, (double)instr / 1e6, pm.vk.ppcFunctionsTranslated.load(std::memory_order_relaxed), pm.vk.ppcFunctionsFailed.load(std::memory_order_relaxed));
+	}
+	ImGui::Text("Build  %s", CEMU_CPU_TARGET_NAME);
 	ImGui::Text("Cores  render cpu%d [%s]  game cpu%d [%s]  re-pinned %u", GetCurrentCpuCore(), CoreMaskText(GetCurrentThreadAllowedCoreMask()).c_str(),
 		pm.vk.gameThreadCpu.load(std::memory_order_relaxed), CoreMaskText(pm.vk.gameThreadAllowedCores.load(std::memory_order_relaxed)).c_str(), GetRepinCount());
 	// skipped: pipeline still compiling. linked: drawn with a fast-linked pipeline while the optimized one compiles

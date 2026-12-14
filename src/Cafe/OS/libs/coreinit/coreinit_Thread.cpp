@@ -9,6 +9,7 @@
 #include "Cafe/HW/Espresso/Debugger/GDBStub.h"
 #include "Cafe/HW/Espresso/Interpreter/PPCInterpreterInternal.h"
 #include "Cafe/HW/Espresso/Recompiler/PPCRecompiler.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 
 #include "util/helpers/Semaphore.h"
 #include "util/helpers/ConcurrentQueue.h"
@@ -1349,11 +1350,20 @@ namespace coreinit
 		{
 			if (hCPU->remainingCycles > 0)
 			{
+				const sint32 sliceStartCycles = hCPU->remainingCycles;
 				// try to enter recompiler immediately
 				PPCRecompiler_attemptEnterWithoutRecompile(hCPU, hCPU->instructionPointer);
-				// keep executing as long as there are cycles left
+				// keep executing as long as there are cycles left. Each iteration is one interpreted instruction (branches
+				// into translated code use up cycles inside the call instead)
+				uint32 interpretedInstructions = 0;
 				while ((--hCPU->remainingCycles) >= 0)
+				{
 					PPCInterpreterSlim_executeInstruction(hCPU);
+					interpretedInstructions++;
+				}
+				// overlay statistics, once per time slice
+				performanceMonitor.vk.ppcInstructions.fetch_add((uint64)(sliceStartCycles - hCPU->remainingCycles), std::memory_order_relaxed);
+				performanceMonitor.vk.ppcInterpreted.fetch_add(interpretedInstructions, std::memory_order_relaxed);
 			}
 
 			// reset reservation

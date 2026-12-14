@@ -1071,7 +1071,10 @@ void VulkanRenderer::sync_inputTexturesChanged(bool withinFeedbackLoopRenderPass
 		// Relax color feedback without a guest sync, but keep the read indices above updated for later passes.
 		if (withinFeedbackLoopRenderPass && !m_state.descriptorSetsChanged && !m_state.colorBufferSyncPending
 			&& m_state.m_curRenderpassSelfDependencyInfo.GetAspectMask() == VK_IMAGE_ASPECT_COLOR_BIT)
+		{
+			performanceMonitor.vk.numFeedbackBarriersSkippedPerFrame.increment();
 			return;
+		}
 
 		VkMemoryBarrier memoryBarrier{};
 		memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -1111,6 +1114,8 @@ void VulkanRenderer::sync_inputTexturesChanged(bool withinFeedbackLoopRenderPass
 		vkCmdPipelineBarrier(m_state.currentCommandBuffer, srcStage, dstStage, dependencyFlags, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
 
 		performanceMonitor.vk.numDrawBarriersPerFrame.increment();
+		if (withinFeedbackLoopRenderPass)
+			performanceMonitor.vk.numFeedbackBarriersInPassPerFrame.increment();
 
 		m_state.currentFlushIndex++;
 	}
@@ -1257,6 +1262,8 @@ void VulkanRenderer::draw_setRenderPass()
 		}
 		return;
 	}
+	if (overridePassReuse && m_state.activeRenderpassFBO == fboVk)
+		performanceMonitor.vk.numSelfDependencyPassSplitsPerFrame.increment(); // same targets, but the pass is split for a self dependency
 	draw_endRenderPass();
 	if (m_state.descriptorSetsChanged)
 		sync_inputTexturesChanged();

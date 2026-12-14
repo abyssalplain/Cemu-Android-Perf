@@ -157,6 +157,12 @@ typedef struct
 
 		// per frame
 		LattePerfStatCounter numDrawBarriersPerFrame;
+		// draws that read the image being drawn into (feedback loop). With VK_EXT_attachment_feedback_loop(_dynamic_state)
+		// the barrier stays inside the render pass, or is skipped when the game did not ask to see its own writes.
+		// Without the extensions the render pass is split instead, which stores and reloads all tiles on Adreno
+		LattePerfStatCounter numFeedbackBarriersInPassPerFrame;
+		LattePerfStatCounter numFeedbackBarriersSkippedPerFrame;
+		LattePerfStatCounter numSelfDependencyPassSplitsPerFrame;
 		LattePerfStatCounter numBeginRenderpassPerFrame;
 		LattePerfStatCounter numSkippedDrawsPerFrame; // pipeline not ready, drawcall skipped (async compile)
 		LattePerfStatCounter numLinkedPipelineDrawsPerFrame; // drawn with a fast-linked pipeline while the optimized one compiles
@@ -171,6 +177,15 @@ typedef struct
 		uint32 numCompressionFallbacks; // views of compressible (non-mutable) textures that had to use the texture's own format
 		std::atomic<sint32> gameThreadCpu{ -1 }; // host core the thread calling GX2DrawDone last ran on
 		std::atomic<uint64> gameThreadAllowedCores{ 0 }; // and the cores it was allowed to run on (bit n = core n)
+		// emulated CPU (all three Wii U cores): Wii U instructions executed per frame, and how many of them ran in the
+		// interpreter instead of translated ARM code. OS calls count as 500 instructions, like they do for time slices
+		std::atomic<uint64> ppcInstructions{ 0 };
+		std::atomic<uint64> ppcInterpreted{ 0 };
+		uint64 ppcInstructionsPrevious = 0;
+		uint64 ppcInterpretedPrevious = 0;
+		// functions the translator finished, and functions it gave up on (they run in the interpreter every time)
+		std::atomic<uint32> ppcFunctionsTranslated{ 0 };
+		std::atomic<uint32> ppcFunctionsFailed{ 0 };
 		// where the game's main thread waits for the emulated GPU (the render thread and, through it, the real GPU)
 		LattePerfWaitStat gameWait_drawDone; // GX2DrawDone: until the render thread reached that point (and finished the sync below)
 		LattePerfWaitStat gameWait_flip; // GX2WaitForFlip / swap throttle: until a requested frame was shown

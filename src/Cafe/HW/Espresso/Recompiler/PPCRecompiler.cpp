@@ -1,4 +1,5 @@
 #include "Cafe/HW/Espresso/Interpreter/PPCInterpreterInternal.h"
+#include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "PPCFunctionBoundaryTracker.h"
 #include "PPCRecompiler.h"
 #include "PPCRecompilerIml.h"
@@ -450,7 +451,14 @@ void PPCRecompiler_recompileAtAddress(uint32 address)
 	std::vector<std::pair<MPTR, uint32>> functionEntryPoints;
 	PPCRecFunction_t* func = PPCRecompiler_recompileFunction(range, entryAddresses, functionEntryPoints, funcBoundaries);
 	if (!func)
-		return; // recompilation failed
+	{
+		// recompilation failed: this function now runs in the interpreter every time it is called
+		uint32 failedCount = performanceMonitor.vk.ppcFunctionsFailed.fetch_add(1, std::memory_order_relaxed);
+		if (failedCount < 64)
+			cemuLog_log(LogType::Force, "PPCRecompiler: could not translate function at 0x{:08x} (size 0x{:x}), it runs in the interpreter", range.startAddress, range.length);
+		return;
+	}
+	performanceMonitor.vk.ppcFunctionsTranslated.fetch_add(1, std::memory_order_relaxed);
 	PPCRecompiler_makeRecompiledFunctionActive(address, range, func, functionEntryPoints);
 }
 

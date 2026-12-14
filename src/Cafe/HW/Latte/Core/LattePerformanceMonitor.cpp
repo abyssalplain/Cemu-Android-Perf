@@ -28,6 +28,8 @@ void LattePerformanceMonitor_frameEnd()
 	performanceMonitor.vk.gameWait_flip.frameFinished();
 	performanceMonitor.vk.gameWait_ringFull.frameFinished();
 	performanceMonitor.vk.gameWait_vsync.frameFinished();
+	performanceMonitor.vk.ppcInstructionsPrevious = performanceMonitor.vk.ppcInstructions.exchange(0, std::memory_order_relaxed);
+	performanceMonitor.vk.ppcInterpretedPrevious = performanceMonitor.vk.ppcInterpreted.exchange(0, std::memory_order_relaxed);
 	performanceMonitor.vk.syncReadbacks.frameFinished();
 	performanceMonitor.vk.syncQueries.frameFinished();
 	performanceMonitor.vk.drawsPrevious = LatteGPUState.drawCallCounter - performanceMonitor.vk.drawCounterAtFrameStart;
@@ -137,6 +139,9 @@ void LattePerformanceMonitor_frameEnd()
 void LattePerformanceMonitor_frameBegin()
 {
 	performanceMonitor.vk.numDrawBarriersPerFrame.reset();
+	performanceMonitor.vk.numFeedbackBarriersInPassPerFrame.reset();
+	performanceMonitor.vk.numFeedbackBarriersSkippedPerFrame.reset();
+	performanceMonitor.vk.numSelfDependencyPassSplitsPerFrame.reset();
 	performanceMonitor.vk.numBeginRenderpassPerFrame.reset();
 	performanceMonitor.vk.numSkippedDrawsPerFrame.reset();
 	performanceMonitor.vk.numLinkedPipelineDrawsPerFrame.reset();

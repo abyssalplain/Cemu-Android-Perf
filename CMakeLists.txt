@@ -67,6 +67,18 @@ endif()
 
 project(Cemu VERSION 2.0.0)
 
+# Android CPU target. "generic" runs on any arm64 phone. "thor" targets the AYN Thor (Snapdragon 8 Gen 2: Cortex-X3,
+# A715/A710, A510): atomics become single LSE instructions instead of calls that check the CPU first, and code is scheduled
+# for these cores. SVE is excluded because Snapdragon 8 Gen 2 does not enable it, even though the cores support it
+set(CEMU_ANDROID_CPU_TARGET "generic" CACHE STRING "Android CPU target: generic or thor")
+if(ANDROID AND CEMU_ANDROID_CPU_TARGET STREQUAL "thor")
+	add_compile_options(-mcpu=cortex-x3+nosve -O3)
+	add_compile_definitions(CEMU_CPU_TARGET_NAME="thor")
+	message(STATUS "Android CPU target: thor (-mcpu=cortex-x3+nosve -O3)")
+else()
+	add_compile_definitions(CEMU_CPU_TARGET_NAME="generic")
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 set(CMAKE_CXX_STANDARD 20)

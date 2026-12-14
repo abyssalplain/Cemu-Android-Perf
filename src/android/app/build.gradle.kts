@@ -125,7 +125,9 @@ android {
                     "-DENABLE_DISCORD_RPC=OFF",
                     "-DENABLE_NSYSHID_LIBUSB=OFF",
                     "-DENABLE_WAYLAND=OFF",
-                    "-DENABLE_HIDAPI=OFF"
+                    "-DENABLE_HIDAPI=OFF",
+                    // CPU target for the native code: "thor" (default for now) or "generic". Override with -PcemuCpuTarget=generic
+                    "-DCEMU_ANDROID_CPU_TARGET=" + (project.findProperty("cemuCpuTarget") ?: "thor")
                 )
                 if (versionMajor != null && versionMinor != null) {
                     arguments.addAll(
