@@ -186,6 +186,13 @@ typedef struct
 		// functions the translator finished, and functions it gave up on (they run in the interpreter every time)
 		std::atomic<uint32> ppcFunctionsTranslated{ 0 };
 		std::atomic<uint32> ppcFunctionsFailed{ 0 };
+		// translator thread: longest wait of new code in the queue before translation started, and time spent translating.
+		// Collected over one second for the overlay
+		std::atomic<uint32> ppcQueueWaitMaxUs{ 0 };
+		std::atomic<uint32> ppcTranslateBusyUs{ 0 };
+		uint32 ppcQueueWaitMaxUsShown = 0;
+		uint32 ppcTranslateBusyUsShown = 0;
+		uint64 ppcTranslatorStatsResetTick = 0;
 		// where the game's main thread waits for the emulated GPU (the render thread and, through it, the real GPU)
 		LattePerfWaitStat gameWait_drawDone; // GX2DrawDone: until the render thread reached that point (and finished the sync below)
 		LattePerfWaitStat gameWait_flip; // GX2WaitForFlip / swap throttle: until a requested frame was shown

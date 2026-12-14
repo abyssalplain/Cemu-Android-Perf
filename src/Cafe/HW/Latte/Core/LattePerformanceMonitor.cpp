@@ -1,5 +1,6 @@
 #include "config/CemuConfig.h"
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
+#include "util/highresolutiontimer/HighResolutionTimer.h"
 #include "Cafe/HW/Latte/Core/Latte.h"
 #include "Cafe/HW/Latte/Core/LatteOverlay.h"
 #include "WindowSystem.h"
@@ -30,6 +31,17 @@ void LattePerformanceMonitor_frameEnd()
 	performanceMonitor.vk.gameWait_vsync.frameFinished();
 	performanceMonitor.vk.ppcInstructionsPrevious = performanceMonitor.vk.ppcInstructions.exchange(0, std::memory_order_relaxed);
 	performanceMonitor.vk.ppcInterpretedPrevious = performanceMonitor.vk.ppcInterpreted.exchange(0, std::memory_order_relaxed);
+	{
+		// translator queue wait and busy time are shown per second: new code arrives in bursts, a single frame says little
+		uint64 nowTick = HighResolutionTimer::now().getTick();
+		uint64 freq = HighResolutionTimer::getFrequency();
+		if (nowTick - performanceMonitor.vk.ppcTranslatorStatsResetTick >= freq)
+		{
+			performanceMonitor.vk.ppcTranslatorStatsResetTick = nowTick;
+			performanceMonitor.vk.ppcQueueWaitMaxUsShown = performanceMonitor.vk.ppcQueueWaitMaxUs.exchange(0, std::memory_order_relaxed);
+			performanceMonitor.vk.ppcTranslateBusyUsShown = performanceMonitor.vk.ppcTranslateBusyUs.exchange(0, std::memory_order_relaxed);
+		}
+	}
 	performanceMonitor.vk.syncReadbacks.frameFinished();
 	performanceMonitor.vk.syncQueries.frameFinished();
 	performanceMonitor.vk.drawsPrevious = LatteGPUState.drawCallCounter - performanceMonitor.vk.drawCounterAtFrameStart;

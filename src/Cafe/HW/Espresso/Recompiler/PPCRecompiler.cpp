@@ -1,4 +1,5 @@
 #include "Cafe/HW/Espresso/Interpreter/PPCInterpreterInternal.h"
+#include <condition_variable>
 #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
 #include "PPCFunctionBoundaryTracker.h"
 #include "PPCRecompiler.h"
@@ -50,6 +51,12 @@ struct
 	// recompiler thread
 	std::thread workerThread;
 	std::atomic_bool workerThreadStopSignal{false};
+	// the worker sleeps until code is queued (or 100ms pass, as a safety net) instead of checking every 10ms
+	std::mutex workerWakeMutex;
+	std::condition_variable workerWakeCondition;
+	uint32 workerWakeCounter{0}; // guarded by workerWakeMutex
+	// when the oldest function still waiting in the queue was queued (0 = queue empty), for the overlay
+	std::atomic<uint64> oldestQueuedTimeNs{0};
 	// function storage
 	RangeStore<PPCRecFunction_t*, uint32, 7703, 0x2000> functionStorage;
 }s_ppcRecompilerState;
@@ -102,10 +109,22 @@ void PPCRecompiler_visitAddressNoBlock(uint32 enterAddress)
 		return;
 	}
 	// add to recompilation queue and flag as visited
+	const bool queueWasEmpty = s_ppcRecompilerState.targetQueue.empty();
 	s_ppcRecompilerState.targetQueue.emplace(enterAddress);
 	ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable[enterAddress / 4] = PPCRecompiler_leaveRecompilerCode_visited;
 
 	s_ppcRecompilerState.recompilerSpinlock.unlock();
+	if (queueWasEmpty)
+	{
+		// first new function since the worker emptied the queue: wake it now. Further functions queued while it works are
+		// picked up by its loop without another wake-up, so this happens at most once per batch of new code
+		s_ppcRecompilerState.oldestQueuedTimeNs.store((uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
+		{
+			std::lock_guard _l(s_ppcRecompilerState.workerWakeMutex);
+			s_ppcRecompilerState.workerWakeCounter++;
+		}
+		s_ppcRecompilerState.workerWakeCondition.notify_one();
+	}
 }
 
 void PPCRecompiler_recompileIfUnvisited(uint32 enterAddress)
@@ -462,18 +481,44 @@ void PPCRecompiler_recompileAtAddress(uint32 address)
 	PPCRecompiler_makeRecompiledFunctionActive(address, range, func, functionEntryPoints);
 }
 
+static uint64 PPCRecompiler_nowNs()
+{
+	return (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void PPCRecompiler_thread()
 {
 	SetThreadName("PPCRecompiler");
 #if PPCREC_FORCE_SYNCHRONOUS_COMPILATION
 	return;
 #endif
+	// translate on the game cores (the fast cores except the render thread's): new code runs in the slow interpreter until it
+	// is translated, so a little core would make that take longer
+	PinCurrentThreadToGameCores("Recompiler thread");
 
+	uint32 seenWakeCounter = 0;
 	while (true)
 	{
         if(s_ppcRecompilerState.workerThreadStopSignal)
             return;
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		{
+			std::unique_lock _l(s_ppcRecompilerState.workerWakeMutex);
+			s_ppcRecompilerState.workerWakeCondition.wait_for(_l, std::chrono::milliseconds(100), [&]() {
+				return s_ppcRecompilerState.workerWakeCounter != seenWakeCounter || s_ppcRecompilerState.workerThreadStopSignal;
+			});
+			seenWakeCounter = s_ppcRecompilerState.workerWakeCounter;
+		}
+		if (s_ppcRecompilerState.workerThreadStopSignal)
+			return;
+		RecheckCurrentThreadPinning(); // Android may have reset the core mask
+		// how long the oldest queued function waited before translation started
+		if (uint64 queuedNs = s_ppcRecompilerState.oldestQueuedTimeNs.exchange(0, std::memory_order_relaxed); queuedNs != 0)
+		{
+			uint64 waitUs = (PPCRecompiler_nowNs() - queuedNs) / 1000;
+			uint32 prev = performanceMonitor.vk.ppcQueueWaitMaxUs.load(std::memory_order_relaxed);
+			while (waitUs > prev && !performanceMonitor.vk.ppcQueueWaitMaxUs.compare_exchange_weak(prev, (uint32)std::min<uint64>(waitUs, 0xFFFFFFFF), std::memory_order_relaxed)) {}
+		}
+		const uint64 batchStartNs = PPCRecompiler_nowNs();
 		// asynchronous recompilation:
 		// 1) take address from queue
 		// 2) check if address is still marked as visited
@@ -502,6 +547,7 @@ void PPCRecompiler_thread()
 			if(s_ppcRecompilerState.workerThreadStopSignal)
 				return;
 		}
+		performanceMonitor.vk.ppcTranslateBusyUs.fetch_add((uint32)((PPCRecompiler_nowNs() - batchStartNs) / 1000), std::memory_order_relaxed);
 	}
 }
 
@@ -719,6 +765,11 @@ void PPCRecompiler_Shutdown()
 {
     // shut down recompiler thread
     s_ppcRecompilerState.workerThreadStopSignal = true;
+	{
+		std::lock_guard _l(s_ppcRecompilerState.workerWakeMutex);
+		s_ppcRecompilerState.workerWakeCounter++;
+	}
+	s_ppcRecompilerState.workerWakeCondition.notify_one();
     if(s_ppcRecompilerState.workerThread.joinable())
         s_ppcRecompilerState.workerThread.join();
     // clean up queues

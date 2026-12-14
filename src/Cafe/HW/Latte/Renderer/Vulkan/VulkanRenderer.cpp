@@ -4550,6 +4550,8 @@ void VulkanRenderer::AppendOverlayDebugInfo()
 		ImGui::Text("JIT    interpreted %.2f%% (%.2fM of %.1fM instr)  functions %u, %u failed", instr ? (double)interp * 100.0 / (double)instr : 0.0,
 			(double)interp / 1e6, (double)instr / 1e6, pm.vk.ppcFunctionsTranslated.load(std::memory_order_relaxed), pm.vk.ppcFunctionsFailed.load(std::memory_order_relaxed));
 	}
+	// translator thread over the last second: longest wait of new code before translation started, time spent translating
+	ImGui::Text("Xlate  queue wait max %.1fms  busy %.0fms/s", (double)pm.vk.ppcQueueWaitMaxUsShown / 1000.0, (double)pm.vk.ppcTranslateBusyUsShown / 1000.0);
 	ImGui::Text("Build  %s", CEMU_CPU_TARGET_NAME);
 	ImGui::Text("Cores  render cpu%d [%s]  game cpu%d [%s]  re-pinned %u", GetCurrentCpuCore(), CoreMaskText(GetCurrentThreadAllowedCoreMask()).c_str(),
 		pm.vk.gameThreadCpu.load(std::memory_order_relaxed), CoreMaskText(pm.vk.gameThreadAllowedCores.load(std::memory_order_relaxed)).c_str(), GetRepinCount());
