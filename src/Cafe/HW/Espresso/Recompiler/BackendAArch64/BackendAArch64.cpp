@@ -24,6 +24,11 @@ constexpr uint32 MEMORY_BASE_REG_ID = 28;
 constexpr uint32 HCPU_REG_ID = 29;
 
 constexpr uint32 TEMP_FPR_ID = 31;
+// The remaining time slice (PPCInterpreter_t::remainingCycles) is kept in w24 while translated code runs, instead of being
+// loaded, decreased and stored back in every block. It is written back to memory before anything outside translated code
+// can read or change it: when leaving the recompiler, around OS calls (HLE) and around calls to helper functions.
+// x24 is callee-saved, so helper functions and fiber switches keep it intact. The register allocator does not use it
+constexpr uint32 CYCLES_REG_ID = 24;
 
 struct FPReg
 {
@@ -57,6 +62,7 @@ static const GPReg TEMP_GPR2{TEMP_GPR_2_ID};
 static const GPReg LR{TEMP_GPR_2_ID};
 
 static const FPReg TEMP_FPR{TEMP_FPR_ID};
+static const WReg CYCLES_REG{CYCLES_REG_ID};
 
 static const util::Cpu s_cpu;
 
@@ -884,10 +890,9 @@ void AArch64GenContext_t::jump(IMLSegment* imlSegment)
 
 void AArch64GenContext_t::conditionalJumpCycleCheck(IMLSegment* imlSegment)
 {
-	ldr(TEMP_GPR1.WReg, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
 	prepareJump(NegativeRegValueJumpInfo{
 		.target = imlSegment->nextSegmentBranchTaken,
-		.regValue = TEMP_GPR1.WReg,
+		.regValue = CYCLES_REG,
 	});
 }
 
@@ -966,10 +971,7 @@ bool AArch64GenContext_t::macro(IMLInstruction* imlInstruction)
 	else if (imlInstruction->operation == IMLOperation::MACRO_COUNT_CYCLES)
 	{
 		uint32 cycleCount = imlInstruction->op_macro.param;
-		AdrUimm adrCycles = AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles));
-		ldr(TEMP_GPR1.WReg, adrCycles);
-		sub_imm(TEMP_GPR1.WReg, TEMP_GPR1.WReg, cycleCount, TEMP_GPR2.WReg);
-		str(TEMP_GPR1.WReg, adrCycles);
+		sub_imm(CYCLES_REG, CYCLES_REG, cycleCount, TEMP_GPR2.WReg);
 		return true;
 	}
 	else if (imlInstruction->operation == IMLOperation::MACRO_HLE)
@@ -984,6 +986,8 @@ bool AArch64GenContext_t::macro(IMLInstruction* imlInstruction)
 		// set parameters
 		str(x30, AdrPreImm(sp, -16));
 
+		// the OS call may read or change the time slice (and may switch threads)
+		str(CYCLES_REG, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
 		mov(x0, HCPU_REG);
 		mov(w1, funcId);
 		// call HLE function
@@ -996,8 +1000,8 @@ bool AArch64GenContext_t::macro(IMLInstruction* imlInstruction)
 		ldr(x30, AdrPostImm(sp, 16));
 
 		// check if cycles where decreased beyond zero, if yes -> leave recompiler
-		ldr(TEMP_GPR1.WReg, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
-		tbz(TEMP_GPR1.WReg, 31, cyclesLeftLabel); // check if negative
+		ldr(CYCLES_REG, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
+		tbz(CYCLES_REG, 31, cyclesLeftLabel); // check if negative
 
 		mov(TEMP_GPR1.XReg, offsetof(PPCRecompilerInstanceData_t, ppcRecompilerDirectJumpTable));
 		ldr(TEMP_GPR1.XReg, AdrReg(PPC_REC_INSTANCE_REG, TEMP_GPR1.XReg));
@@ -1484,8 +1488,10 @@ void AArch64GenContext_t::fpr_compare(IMLInstruction* imlInstruction)
 void AArch64GenContext_t::call_imm(IMLInstruction* imlInstruction)
 {
 	str(x30, AdrPreImm(sp, -16));
+	str(CYCLES_REG, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles))); // in case the helper reads it
 	mov(TEMP_GPR1.XReg, imlInstruction->op_call_imm.callAddress);
 	blr(TEMP_GPR1.XReg);
+	ldr(CYCLES_REG, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
 	ldr(x30, AdrPostImm(sp, 16));
 }
 
@@ -1704,6 +1710,7 @@ void AArch64GenContext_t::enterRecompilerCode()
 	mov(HCPU_REG, x1); // call argument 2
 	mov(PPC_REC_INSTANCE_REG, (uint64)ppcRecompilerInstanceData);
 	mov(MEM_BASE_REG, (uint64)memory_base);
+	ldr(CYCLES_REG, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
 
 	// branch to recFunc
 	blr(x0); // call argument 1
@@ -1726,6 +1733,7 @@ void AArch64GenContext_t::enterRecompilerCode()
 void AArch64GenContext_t::leaveRecompilerCode()
 {
 	str(LR.WReg, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, instructionPointer)));
+	str(CYCLES_REG, AdrUimm(HCPU_REG, offsetof(PPCInterpreter_t, remainingCycles)));
 	ret();
 }
 

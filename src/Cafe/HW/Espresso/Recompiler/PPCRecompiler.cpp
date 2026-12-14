@@ -351,6 +351,8 @@ void PPCRecompiler_NativeRegisterAllocatorPass(ppcImlGenContext_t& ppcImlGenCont
 	{
 		if (i == IMLArchAArch64::PHYSREG_GPR_BASE + 18)
 			continue; // Skip reserved platform register
+		if (i == IMLArchAArch64::PHYSREG_GPR_BASE + 24)
+			continue; // x24 holds the remaining time slice (see BackendAArch64.cpp)
 		gprPhysPool.SetAvailable(i);
 	}
 
